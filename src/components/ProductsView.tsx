@@ -9,11 +9,19 @@ import { downloadCsv } from '../utils/csv';
 
 interface ProductsViewProps {
   searchQuery: string;
+  products?: Product[];
+  productsLoading?: boolean;
 }
 
-export default function ProductsView({ searchQuery }: ProductsViewProps) {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+export default function ProductsView({
+  searchQuery,
+  products: propProducts,
+  productsLoading: propProductsLoading,
+}: ProductsViewProps) {
+  const [localProducts, setLocalProducts] = useState<Product[]>([]);
+  const [localLoading, setLocalLoading] = useState<boolean>(propProducts === undefined);
+  const products = propProducts !== undefined ? propProducts : localProducts;
+  const loading = propProducts !== undefined ? Boolean(propProductsLoading) : localLoading;
   const [localSearchQuery, setLocalSearchQuery] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -36,10 +44,11 @@ export default function ProductsView({ searchQuery }: ProductsViewProps) {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const itemsPerPage = 8;
 
-  // Listen to Firestore products
+  // Fallback listen to Firestore products only when parent does not provide them
   useEffect(() => {
+    if (propProducts !== undefined) return;
     if (!auth.currentUser) {
-      setLoading(false);
+      setLocalLoading(false);
       return;
     }
     const productsCol = collection(db, 'products');
@@ -48,15 +57,15 @@ export default function ProductsView({ searchQuery }: ProductsViewProps) {
       snapshot.forEach((docSnap) => {
         prods.push({ id: docSnap.id, ...docSnap.data() } as Product);
       });
-      setProducts(prods);
-      setLoading(false);
+      setLocalProducts(prods);
+      setLocalLoading(false);
     }, (error) => {
-      setLoading(false);
+      setLocalLoading(false);
       handleFirestoreError(error, OperationType.GET, 'products');
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [propProducts !== undefined]);
 
   // Keep selectedIds pruned to existing products
   useEffect(() => {

@@ -6,12 +6,14 @@ import ProductsView from './components/ProductsView';
 import ReportsView from './components/ReportsView';
 import ReceiptView from './components/ReceiptView';
 import CustomersView from './components/CustomersView';
+import PurchaseHistoryView from './components/PurchaseHistoryView';
 import LoginView from './components/LoginView';
 import ConfirmModal from './components/ConfirmModal';
 import { seedInitialData, auth, db, handleFirestoreError, OperationType } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { doc, getDoc, setDoc, collection, onSnapshot } from 'firebase/firestore';
-import { CartItem, Sale, Customer } from './types';
+import { CartItem, Sale, Customer, Product } from './types';
+import { findMatchedCustomer } from './utils/customerMatch';
 
 // รายชื่ออีเมลที่มีสิทธิ์เข้าถึงในฐานะแอดมิน (Admin)
 // คุณสามารถแก้ไข คัดแยก หรือเพิ่มอีเมลอื่นๆ ของผู้ใช้งานที่ต้องการให้เป็นแอดมินในอาเรย์นี้ได้เลย
@@ -56,32 +58,86 @@ export default function App() {
   const [receiptDiscount, setReceiptDiscount] = useState<number>(0);
   const [receiptInvoiceNumber, setReceiptInvoiceNumber] = useState<string>('');
 
-  // Shared Customer Information for POS and Receipt (ชื่อลูกค้า, เบอร์โทร, ที่อยู่, เลขผู้เสียภาษี)
+  // Shared centralized data (single real-time listener per collection)
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customersLoading, setCustomersLoading] = useState<boolean>(true);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [salesLoading, setSalesLoading] = useState<boolean>(true);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productsLoading, setProductsLoading] = useState<boolean>(true);
+  const [historyCustomerFilter, setHistoryCustomerFilter] = useState<string>('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [customerAddress, setCustomerAddress] = useState<string>('');
   const [customerTaxId, setCustomerTaxId] = useState<string>('');
 
-  // Load customer lists from Firestore only after authentication is ready
+  // Load customers, sales, and products once after authentication is ready
   useEffect(() => {
     if (authLoading || !user) {
       setCustomers([]);
+      setCustomersLoading(false);
+      setSales([]);
+      setSalesLoading(false);
+      setProducts([]);
+      setProductsLoading(false);
       return;
     }
 
+    setCustomersLoading(true);
     const customersCol = collection(db, 'customers');
-    const unsubscribe = onSnapshot(customersCol, (snapshot) => {
+    const unsubCustomers = onSnapshot(customersCol, (snapshot) => {
       const list: Customer[] = [];
       snapshot.forEach((docSnap) => {
         list.push({ id: docSnap.id, ...docSnap.data() } as Customer);
       });
+      list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'th'));
       setCustomers(list);
+      setCustomersLoading(false);
     }, (error) => {
+      setCustomersLoading(false);
       handleFirestoreError(error, OperationType.GET, 'customers');
     });
-    return () => unsubscribe();
+
+    setSalesLoading(true);
+    const salesCol = collection(db, 'sales');
+    const unsubSales = onSnapshot(salesCol, (snapshot) => {
+      const list: Sale[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as Sale);
+      });
+      list.sort((a, b) => {
+        const ta = Date.parse(a.timestamp || '') || 0;
+        const tb = Date.parse(b.timestamp || '') || 0;
+        if (tb !== ta) return tb - ta;
+        return String(b.id || '').localeCompare(String(a.id || ''));
+      });
+      setSales(list);
+      setSalesLoading(false);
+    }, (error) => {
+      setSalesLoading(false);
+      handleFirestoreError(error, OperationType.GET, 'sales');
+    });
+
+    setProductsLoading(true);
+    const productsCol = collection(db, 'products');
+    const unsubProducts = onSnapshot(productsCol, (snapshot) => {
+      const list: Product[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as Product);
+      });
+      setProducts(list);
+      setProductsLoading(false);
+    }, (error) => {
+      setProductsLoading(false);
+      handleFirestoreError(error, OperationType.GET, 'products');
+    });
+
+    return () => {
+      unsubCustomers();
+      unsubSales();
+      unsubProducts();
+    };
   }, [user, authLoading]);
 
   const handleCustomerSelect = (id: string) => {
@@ -193,9 +249,9 @@ export default function App() {
     fetchUserRole();
   }, [user]);
 
-  // Restrict navigation for employees: they can only see pos and receipt
+  // Restrict navigation for employees: they can see pos, receipt, and history
   useEffect(() => {
-    if (role === 'employee' && activeTab !== 'pos' && activeTab !== 'receipt') {
+    if (role === 'employee' && activeTab !== 'pos' && activeTab !== 'receipt' && activeTab !== 'history') {
       setActiveTab('pos');
     }
   }, [role, activeTab]);
@@ -299,6 +355,42 @@ export default function App() {
     setActiveTab('receipt');
   };
 
+  const handleViewCustomerHistory = (customer: Customer) => {
+    setHistoryCustomerFilter(customer.id);
+    setActiveTab('history');
+  };
+
+  const handleOpenSaleInReceipt = (sale: Sale) => {
+    const cartItems: CartItem[] = (sale.items || []).map((item) => ({
+      product: {
+        id: item.productId,
+        name: item.name,
+        price: item.price,
+        stock: 9999,
+        category: 'ข้าวสาร',
+        imageUrl: '',
+        status: 'พร้อมขาย',
+      },
+      quantity: item.quantity,
+    }));
+    setReceiptItems(cartItems);
+    setReceiptDiscount(sale.discount || 0);
+    setReceiptInvoiceNumber(sale.id);
+    setCustomerName(sale.customerName || 'ลูกค้าทั่วไป');
+    setCustomerPhone(sale.customerPhone || '');
+    setCustomerAddress(sale.customerAddress || '');
+    setCustomerTaxId(sale.customerTaxId || '');
+    const matched = findMatchedCustomer(sale, customers);
+    if (matched) {
+      if (!sale.customerAddress) setCustomerAddress(matched.address || '');
+      if (!sale.customerTaxId) setCustomerTaxId(matched.taxId || '');
+      setSelectedCustomerId(matched.id);
+    } else {
+      setSelectedCustomerId('');
+    }
+    setActiveTab('receipt');
+  };
+
   const renderActiveView = () => {
     switch (activeTab) {
       case 'pos':
@@ -313,6 +405,8 @@ export default function App() {
             discount={posDiscount}
             setDiscount={setPosDiscount}
             onExportToReceipt={handleExportToReceipt}
+            products={products}
+            productsLoading={productsLoading}
             customers={customers}
             selectedCustId={selectedCustomerId}
             onSelectCustomer={handleCustomerSelect}
@@ -327,9 +421,20 @@ export default function App() {
           />
         );
       case 'products':
-        return <ProductsView searchQuery={searchQuery} />;
+        return (
+          <ProductsView
+            searchQuery={searchQuery}
+            products={products}
+            productsLoading={productsLoading}
+          />
+        );
       case 'reports':
-        return <ReportsView />;
+        return (
+          <ReportsView
+            sales={sales}
+            salesLoading={salesLoading}
+          />
+        );
       case 'receipt':
         return (
           <ReceiptView
@@ -340,8 +445,11 @@ export default function App() {
             invoiceId={receiptInvoiceNumber}
             setInvoiceId={setReceiptInvoiceNumber}
             role={role}
+            sales={sales}
+            salesLoading={salesLoading}
             customers={customers}
             selectedCustId={selectedCustomerId}
+            setSelectedCustId={setSelectedCustomerId}
             onSelectCustomer={handleCustomerSelect}
             customerName={customerName}
             setCustomerName={setCustomerName}
@@ -356,8 +464,26 @@ export default function App() {
             setActiveTab={setActiveTab}
           />
         );
+      case 'history':
+        return (
+          <PurchaseHistoryView
+            sales={sales}
+            salesLoading={salesLoading}
+            customers={customers}
+            initialCustomerFilter={historyCustomerFilter}
+            onChangeCustomerFilter={setHistoryCustomerFilter}
+            onOpenSaleReceipt={handleOpenSaleInReceipt}
+          />
+        );
       case 'customers':
-        return <CustomersView />;
+        return (
+          <CustomersView
+            customers={customers}
+            customersLoading={customersLoading}
+            sales={sales}
+            onViewHistory={handleViewCustomerHistory}
+          />
+        );
       default:
         return (
           <POSView
@@ -370,6 +496,8 @@ export default function App() {
             discount={posDiscount}
             setDiscount={setPosDiscount}
             onExportToReceipt={handleExportToReceipt}
+            products={products}
+            productsLoading={productsLoading}
             customers={customers}
             selectedCustId={selectedCustomerId}
             onSelectCustomer={handleCustomerSelect}

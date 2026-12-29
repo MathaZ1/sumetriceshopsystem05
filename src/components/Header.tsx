@@ -40,6 +40,8 @@ export default function Header({ activeTab, role, onRoleChange, roleLoading, isA
         return 'รายงานสรุปยอดขาย';
       case 'receipt':
         return 'ออกใบเสร็จรับเงิน';
+      case 'history':
+        return 'ประวัติการซื้อลูกค้า';
       case 'customers':
         return 'ระบบจัดการสมาชิกลูกค้า';
       default:

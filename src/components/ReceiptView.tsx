@@ -3,9 +3,10 @@ import { createPortal } from 'react-dom';
 import { db, handleFirestoreError, OperationType, auth, getNextInvoiceNumber } from '../firebase';
 import { collection, onSnapshot, doc, query, orderBy, runTransaction } from 'firebase/firestore';
 import { Product, CartItem, Customer, Sale, SaleItem } from '../types';
-import { Search, Plus, Minus, Trash2, Printer, CheckCircle2, User, FileText, Ban, RefreshCw, Receipt, Maximize2, X, PackagePlus, ShoppingCart, ChevronDown, ChevronUp, Lock } from 'lucide-react';
+import { Search, Plus, Minus, Trash2, Printer, CheckCircle2, User, FileText, Ban, RefreshCw, Receipt, Maximize2, X, PackagePlus, ShoppingCart, ChevronDown, ChevronUp } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
 import { roundSatang } from '../utils/calculations';
+import { findMatchedCustomer } from '../utils/customerMatch';
 
 function thaiBaht(num: number): string {
   if (isNaN(num) || num === 0) return 'ศูนย์บาทถ้วน';
@@ -120,8 +121,8 @@ function ContinuousReceiptPaper({
 }: ContinuousReceiptPaperProps) {
   const isA4 = paperSize === 'a4';
   const effectivePinhole = isA4 ? false : printPinhole;
-  // Default lines per page: 35 for both A4 portrait and 9.5x11 continuous, 10 for half-page
-  const defaultPageLimit = isA4 ? 35 : paperSize === '9.5x11' ? 35 : 10;
+  // Default lines per page: 35 for A4 portrait, 25 for 9.5x11 continuous (กระดาษบิล), 10 for half-page
+  const defaultPageLimit = isA4 ? 35 : paperSize === '9.5x11' ? 25 : 10;
   const itemsPerPage = linesPerPage && linesPerPage > 0 ? linesPerPage : defaultPageLimit;
   const totalPages = Math.max(1, Math.ceil(items.length / itemsPerPage));
   const paperWidthPx = isA4 ? 794 : 912;
@@ -139,11 +140,13 @@ function ContinuousReceiptPaper({
         const isSingleRenderedPage = visiblePageIndex !== null && visiblePageIndex !== undefined;
         const isLastRenderedPage = isLastPage || isSingleRenderedPage;
         const count = pageItems.length;
-        const isUltraDense = !isA4 && count > 35; // > 35 items (only if forced onto 1 page)
-        const contFull = !isA4 && count > 26 && count <= 35; // 27 - 35 items on 9.5x11 continuous
-        const isSuperDense = !isA4 && count > 20 && count <= 26; // 21 - 26 items
-        const isDense = !isA4 && count > 12 && count <= 20; // 13 - 20 items
         const firstPageCount = Math.min(items.length, itemsPerPage);
+        const contLayoutCount = !isA4 && totalPages > 1 ? firstPageCount : count;
+        const isUltraDense = !isA4 && count > 25; // > 25 items (only if forced onto 1 page)
+        const contFull = !isA4 && contLayoutCount > 18 && contLayoutCount <= 25; // 19 - 25 items on 9.5x11 continuous (readable full-sheet fit)
+        const contFullTightLast = contFull && isLastPage && (pageIdx > 0 || discount > 0) && count >= 23; // 23 - 25 items with carry-in/discount + signatures
+        const isSuperDense = !isA4 && contLayoutCount > 15 && contLayoutCount <= 18; // 16 - 18 items
+        const isDense = !isA4 && contLayoutCount > 12 && contLayoutCount <= 15; // 13 - 15 items
         const a4LayoutCount = isA4 && totalPages > 1 ? firstPageCount : count;
         const a4Full = isA4 && a4LayoutCount > 26; // 27 - 35 items on Page 1 -> unified across all A4 pages
         const a4FullLastPage = isA4 && isLastPage && count > 30; // 31 - 35 items on A4 last page (with totals + signatures)
@@ -191,11 +194,11 @@ function ContinuousReceiptPaper({
                   : isUltraDense
                   ? 'p-2.5 sm:p-3'
                   : contFull
-                  ? 'p-3'
-                  : isSuperDense
-                  ? 'p-3.5 sm:p-4'
-                  : isDense
                   ? 'p-4'
+                  : isSuperDense
+                  ? 'p-4 sm:p-5'
+                  : isDense
+                  ? 'p-5'
                   : 'p-6 sm:p-7'
               } font-mono text-black select-all flex flex-col justify-between overflow-hidden relative ${
                 effectivePinhole ? 'print-pinholes-visible' : ''
@@ -235,7 +238,7 @@ function ContinuousReceiptPaper({
             )}
 
             {/* Main Content */}
-            <div className={`${effectivePinhole && !isPrintPortal ? 'mx-6' : 'mx-0'} h-full flex flex-col justify-between ${
+            <div className={`${effectivePinhole && !isPrintPortal ? 'px-7 box-border' : 'px-0'} w-full h-full flex flex-col justify-between ${
               isA4
                 ? a4Full
                   ? 'gap-1'
@@ -245,9 +248,9 @@ function ContinuousReceiptPaper({
                 : isUltraDense
                 ? 'gap-0.5'
                 : contFull
-                ? 'gap-0.5'
+                ? 'gap-1.5'
                 : isSuperDense
-                ? 'gap-1'
+                ? 'gap-1.5'
                 : isDense
                 ? 'gap-2'
                 : 'gap-3'
@@ -263,9 +266,9 @@ function ContinuousReceiptPaper({
                   : isUltraDense
                   ? 'pb-0.5'
                   : contFull
-                  ? 'pb-1'
+                  ? 'pb-1.5'
                   : isSuperDense
-                  ? 'pb-1'
+                  ? 'pb-1.5'
                   : isDense
                   ? 'pb-2'
                   : 'pb-3'
@@ -281,11 +284,11 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'text-[16px]'
                       : contFull
-                      ? 'text-[16.5px]'
+                      ? 'text-[18.5px]'
                       : isSuperDense
-                      ? 'text-[18px]'
+                      ? 'text-[19.5px]'
                       : isDense
-                      ? 'text-[20px]'
+                      ? 'text-[20.5px]'
                       : 'text-[22px]'
                   } tracking-wide leading-tight`}>
                     ร้านสุเมธค้าข้าว
@@ -300,11 +303,11 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'text-[11px] mt-0.5'
                       : contFull
-                      ? 'text-[11.5px] mt-0.5'
+                      ? 'text-[12.5px] mt-0.5'
                       : isSuperDense
-                      ? 'text-[13px] mt-0.5'
+                      ? 'text-[14px] mt-0.5'
                       : isDense
-                      ? 'text-[15px] mt-0.5'
+                      ? 'text-[15.5px] mt-0.5'
                       : 'text-[16.5px] mt-1'
                   } font-bold text-black leading-tight`}>
                     ถ.จุลจอมเกล้า ต.ท่าข้าม อ.พุนพิน จ.สุราษฎร์ธานี 84130
@@ -319,11 +322,11 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'text-[11px] mt-0.5'
                       : contFull
-                      ? 'text-[11.5px] mt-0.5'
+                      ? 'text-[12.5px] mt-0.5'
                       : isSuperDense
-                      ? 'text-[13px] mt-0.5'
+                      ? 'text-[14px] mt-0.5'
                       : isDense
-                      ? 'text-[15px] mt-0.5'
+                      ? 'text-[15.5px] mt-0.5'
                       : 'text-[16.5px] mt-1'
                   } font-bold text-black leading-tight`}>
                     สาขาโค้งวัดดอนกระถิน โทร : <span className="font-black text-black">077-441628</span> / สาขาดอนเนียง โทร :{' '}
@@ -342,11 +345,11 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'text-[16px]'
                       : contFull
-                      ? 'text-[16.5px]'
+                      ? 'text-[18.5px]'
                       : isSuperDense
-                      ? 'text-[18px]'
+                      ? 'text-[19.5px]'
                       : isDense
-                      ? 'text-[20px]'
+                      ? 'text-[20.5px]'
                       : 'text-[22px]'
                   } text-black tracking-wider leading-tight`}>
                     ใบเสร็จรับเงิน / RECEIPT
@@ -361,9 +364,9 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'text-[11px] gap-0.5'
                       : contFull
-                      ? 'text-[11.5px] gap-0.5'
+                      ? 'text-[12.5px] gap-0.5'
                       : isSuperDense
-                      ? 'text-[13px] gap-0.5'
+                      ? 'text-[13.5px] gap-0.5'
                       : isDense
                       ? 'text-[15px] gap-0.5'
                       : 'text-[16.5px] gap-1'
@@ -392,11 +395,11 @@ function ContinuousReceiptPaper({
                   : isUltraDense
                   ? 'py-0.5 gap-0.5 text-[11px]'
                   : contFull
-                  ? 'py-0.5 gap-0.5 text-[11.5px]'
+                  ? 'py-1 gap-0.5 text-[12.5px]'
                   : isSuperDense
-                  ? 'py-1 gap-1 text-[13px]'
+                  ? 'py-1.5 gap-1 text-[14px]'
                   : isDense
-                  ? 'py-1.5 gap-1.5 text-[14.5px]'
+                  ? 'py-1.5 gap-1.5 text-[15px]'
                   : 'py-2 gap-2 text-[16px]'
               } bg-transparent flex flex-col leading-tight border-b border-black/15 pb-1`}>
                 {/* Row 1: Customer Name, Phone, and Tax ID */}
@@ -444,9 +447,9 @@ function ContinuousReceiptPaper({
                         : isUltraDense
                         ? 'text-[11.5px]'
                         : contFull
-                        ? 'text-[11.5px]'
-                        : isSuperDense
                         ? 'text-[13px]'
+                        : isSuperDense
+                        ? 'text-[14px]'
                         : isDense
                         ? 'text-[15px]'
                         : 'text-[16.5px]'
@@ -461,9 +464,9 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'py-[2px] w-[48px]'
                           : contFull
-                          ? 'py-[3px] w-[48px]'
+                          ? 'py-1.5 w-[52px]'
                           : isSuperDense
-                          ? 'py-1 w-[54px]'
+                          ? 'py-1.5 w-[54px]'
                           : isDense
                           ? 'py-1.5 w-[54px]'
                           : 'py-2 w-[54px]'
@@ -478,9 +481,9 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'py-[2px] px-2'
                           : contFull
-                          ? 'py-[3px] px-2'
+                          ? 'py-1.5 px-2.5'
                           : isSuperDense
-                          ? 'py-1 px-2'
+                          ? 'py-1.5 px-2.5'
                           : isDense
                           ? 'py-1.5 px-3'
                           : 'py-2 px-3'
@@ -495,9 +498,9 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'py-[2px] w-[68px]'
                           : contFull
-                          ? 'py-[3px] w-[68px]'
+                          ? 'py-1.5 w-[72px]'
                           : isSuperDense
-                          ? 'py-1 w-[76px]'
+                          ? 'py-1.5 w-[76px]'
                           : isDense
                           ? 'py-1.5 w-[76px]'
                           : 'py-2 w-[76px]'
@@ -512,9 +515,9 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'py-[2px] w-[108px]'
                           : contFull
-                          ? 'py-[3px] w-[108px]'
+                          ? 'py-1.5 w-[114px]'
                           : isSuperDense
-                          ? 'py-1 w-[118px]'
+                          ? 'py-1.5 w-[118px]'
                           : isDense
                           ? 'py-1.5 w-[118px]'
                           : 'py-2 w-[118px]'
@@ -529,9 +532,9 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'py-[2px] pr-1 w-[136px]'
                           : contFull
-                          ? 'py-[3px] pr-1.5 w-[136px]'
+                          ? 'py-1.5 pr-2 w-[146px]'
                           : isSuperDense
-                          ? 'py-1 pr-1 w-[152px]'
+                          ? 'py-1.5 pr-2 w-[152px]'
                           : isDense
                           ? 'py-1.5 pr-2 w-[152px]'
                           : 'py-2 pr-2 w-[152px]'
@@ -561,12 +564,12 @@ function ContinuousReceiptPaper({
                                 : isUltraDense
                                 ? 'py-0 text-[10.5px] leading-[1.1]'
                                 : contFull
-                                ? 'py-[1px] text-[10.5px] leading-[1.15]'
+                                ? 'py-[3px] text-[12.5px] leading-[1.25]'
                                 : isSuperDense
-                                ? 'py-0.5 text-[12px]'
+                                ? 'py-1 text-[13.5px]'
                                 : isDense
-                                ? 'py-1 text-[12.5px]'
-                                : 'py-1.5 text-[12.5px]'
+                                ? 'py-1 text-[14px]'
+                                : 'py-1.5 text-[15px]'
                             } text-black font-mono`}>
                               -
                             </td>
@@ -582,14 +585,14 @@ function ContinuousReceiptPaper({
                                 : isUltraDense
                                 ? 'py-0 text-[10.5px] leading-[1.1]'
                                 : contFull
-                                ? 'py-[1px] text-[11px] leading-[1.15]'
+                                ? 'py-[3px] text-[12.5px] leading-[1.25]'
                                 : isSuperDense
-                                ? 'py-0.5 text-[12.5px]'
+                                ? 'py-1 text-[13.5px]'
                                 : isDense
                                 ? 'py-1 text-[15px]'
                                 : 'py-1.5 text-[16px]'
                             } font-bold text-black whitespace-nowrap`} colSpan={3}>
-                              ยอดยกมาจากหน้าที่ {pageIdx} ({previousItemCount} รายการ / {previousQtyTotal.toLocaleString('th-TH')} ชิ้น)
+                              ยอดยกมาจาก{isA4 ? 'หน้าที่' : 'แผ่นที่'} {pageIdx} ({previousItemCount} รายการ / {previousQtyTotal.toLocaleString('th-TH')} ชิ้น)
                             </td>
                             <td className={`text-right ${
                               isA4
@@ -603,9 +606,9 @@ function ContinuousReceiptPaper({
                                 : isUltraDense
                                 ? 'py-0 pr-1 text-[10.5px] leading-[1.1]'
                                 : contFull
-                                ? 'py-[1px] pr-1.5 text-[11px] leading-[1.15]'
+                                ? 'py-[3px] pr-2 text-[12.5px] leading-[1.25]'
                                 : isSuperDense
-                                ? 'py-0.5 pr-1 text-[12.5px]'
+                                ? 'py-1 pr-2 text-[13.5px]'
                                 : isDense
                                 ? 'py-1 pr-2 text-[15px]'
                                 : 'py-1.5 pr-2 text-[16px]'
@@ -630,12 +633,14 @@ function ContinuousReceiptPaper({
                                     : 'text-[15px] leading-[1.45]'
                                   : isUltraDense
                                   ? 'text-[11px] leading-[1.12]'
+                                  : contFullTightLast
+                                  ? 'text-[13.5px] leading-[1.25]'
                                   : contFull
-                                  ? 'text-[11.5px] leading-[1.15]'
+                                  ? 'text-[14px] leading-[1.3]'
                                   : isSuperDense
-                                  ? 'text-[13px] leading-tight'
+                                  ? 'text-[14.5px] leading-[1.3]'
                                   : isDense
-                                  ? 'text-[15px] leading-tight'
+                                  ? 'text-[15.5px] leading-[1.32]'
                                   : 'text-[16.5px] leading-normal'
                               }`}
                             >
@@ -650,12 +655,14 @@ function ContinuousReceiptPaper({
                                     : 'py-[6px]'
                                   : isUltraDense
                                   ? 'py-[0.5px]'
+                                  : contFullTightLast
+                                  ? 'py-[3px]'
                                   : contFull
-                                  ? 'py-[1px]'
+                                  ? 'py-[4px]'
                                   : isSuperDense
-                                  ? 'py-0.5'
+                                  ? 'py-[4px]'
                                   : isDense
-                                  ? 'py-1'
+                                  ? 'py-[5px]'
                                   : 'py-1.5'
                               } text-black font-bold whitespace-nowrap`}>
                                 {globalSeq}
@@ -671,12 +678,14 @@ function ContinuousReceiptPaper({
                                     : 'py-[6px]'
                                   : isUltraDense
                                   ? 'py-[0.5px]'
+                                  : contFullTightLast
+                                  ? 'py-[3px]'
                                   : contFull
-                                  ? 'py-[1px]'
+                                  ? 'py-[4px]'
                                   : isSuperDense
-                                  ? 'py-0.5'
+                                  ? 'py-[4px]'
                                   : isDense
-                                  ? 'py-1'
+                                  ? 'py-[5px]'
                                   : 'py-1.5'
                               } font-bold text-black whitespace-nowrap overflow-hidden text-ellipsis`} title={i.product.name}>
                                 {i.product.name}
@@ -692,12 +701,14 @@ function ContinuousReceiptPaper({
                                     : 'py-[6px]'
                                   : isUltraDense
                                   ? 'py-[0.5px]'
+                                  : contFullTightLast
+                                  ? 'py-[3px]'
                                   : contFull
-                                  ? 'py-[1px]'
+                                  ? 'py-[4px]'
                                   : isSuperDense
-                                  ? 'py-0.5'
+                                  ? 'py-[4px]'
                                   : isDense
-                                  ? 'py-1'
+                                  ? 'py-[5px]'
                                   : 'py-1.5'
                               } font-bold text-black whitespace-nowrap font-mono`}>
                                 {i.quantity}
@@ -713,12 +724,14 @@ function ContinuousReceiptPaper({
                                     : 'py-[6px]'
                                   : isUltraDense
                                   ? 'py-[0.5px]'
+                                  : contFullTightLast
+                                  ? 'py-[3px]'
                                   : contFull
-                                  ? 'py-[1px]'
+                                  ? 'py-[4px]'
                                   : isSuperDense
-                                  ? 'py-0.5'
+                                  ? 'py-[4px]'
                                   : isDense
-                                  ? 'py-1'
+                                  ? 'py-[5px]'
                                   : 'py-1.5'
                               } font-bold text-black whitespace-nowrap font-mono`}>
                                 {i.product.price.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -734,12 +747,14 @@ function ContinuousReceiptPaper({
                                     : 'py-[6px] pr-2'
                                   : isUltraDense
                                   ? 'py-[0.5px] pr-1'
+                                  : contFullTightLast
+                                  ? 'py-[3px] pr-2'
                                   : contFull
-                                  ? 'py-[1px] pr-1.5'
+                                  ? 'py-[4px] pr-2'
                                   : isSuperDense
-                                  ? 'py-0.5 pr-1'
+                                  ? 'py-[4px] pr-2'
                                   : isDense
-                                  ? 'py-1 pr-2'
+                                  ? 'py-[5px] pr-2'
                                   : 'py-2 pr-2'
                               } font-black text-black whitespace-nowrap font-mono`}>
                                 {(itemLineSatang(i) / 100).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -764,11 +779,11 @@ function ContinuousReceiptPaper({
                                   : isUltraDense
                                   ? 'h-[14px]'
                                   : contFull
-                                  ? 'h-[16px]'
-                                  : isSuperDense
-                                  ? 'h-[18px]'
-                                  : isDense
                                   ? 'h-[22px]'
+                                  : isSuperDense
+                                  ? 'h-[24px]'
+                                  : isDense
+                                  ? 'h-[26px]'
                                   : 'h-[28px]'
                               }
                             >
@@ -799,9 +814,9 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'pt-0.5 pb-0.5 gap-2'
                       : contFull
-                      ? 'pt-1 pb-0.5 gap-2'
+                      ? 'pt-1.5 pb-1 gap-2'
                       : isSuperDense
-                      ? 'pt-1 pb-1 gap-2'
+                      ? 'pt-1.5 pb-1 gap-2.5'
                       : isDense
                       ? 'pt-2 pb-1 gap-3'
                       : 'pt-3 pb-2 gap-4'
@@ -818,9 +833,9 @@ function ContinuousReceiptPaper({
                             : isUltraDense
                             ? 'text-[11px]'
                             : contFull
-                            ? 'text-[11.5px]'
+                            ? 'text-[12.5px]'
                             : isSuperDense
-                            ? 'text-[13px]'
+                            ? 'text-[13.5px]'
                             : isDense
                             ? 'text-[15px]'
                             : 'text-[16.5px]'
@@ -840,9 +855,9 @@ function ContinuousReceiptPaper({
                         : isUltraDense
                         ? 'gap-0.5 text-[11px] leading-tight'
                         : contFull
-                        ? 'gap-0.5 text-[11px] leading-tight'
+                        ? 'gap-0.5 text-[12px] leading-tight'
                         : isSuperDense
-                        ? 'gap-1 text-[12.5px]'
+                        ? 'gap-1 text-[13px]'
                         : isDense
                         ? 'gap-1 text-[14.5px]'
                         : 'gap-1.5 text-[16px]'
@@ -850,13 +865,13 @@ function ContinuousReceiptPaper({
                       {totalPages > 1 && pageIdx > 0 && (
                         <>
                           <div className="flex justify-between items-center text-slate-800">
-                            <span className="font-bold whitespace-nowrap">ยอดยกมาจากหน้าก่อน ({previousItemCount} รายการ / {previousQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
+                            <span className="font-bold whitespace-nowrap">ยอดยกมาจาก{isA4 ? 'หน้าก่อน' : 'แผ่นก่อน'} ({previousItemCount} รายการ / {previousQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
                             <span className="font-black whitespace-nowrap">
                               {previousSubtotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
                           </div>
                           <div className="flex justify-between items-center text-slate-800">
-                            <span className="font-bold whitespace-nowrap">ยอดสินค้าหน้านี้ ({pageItems.length} รายการ / {pageQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
+                            <span className="font-bold whitespace-nowrap">ยอดสินค้า{isA4 ? 'หน้านี้' : 'แผ่นนี้'} ({pageItems.length} รายการ / {pageQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
                             <span className="font-black whitespace-nowrap">
                               {pageSubtotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
@@ -889,11 +904,11 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'text-[13px]'
                           : contFull
-                          ? 'text-[13.5px]'
-                          : isSuperDense
                           ? 'text-[15px]'
+                          : isSuperDense
+                          ? 'text-[16px]'
                           : isDense
-                          ? 'text-[17px]'
+                          ? 'text-[17.5px]'
                           : 'text-[19px]'
                       } font-black text-black`}>
                         <span className="whitespace-nowrap">ยอดสุทธิ :</span>
@@ -915,11 +930,11 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'gap-6 mt-0.5 pt-0.5 text-[11px]'
                       : contFull
-                      ? 'gap-8 mt-1 pt-0.5 text-[11px]'
+                      ? 'gap-8 mt-1.5 pt-1 text-[12px]'
                       : isSuperDense
-                      ? 'gap-8 mt-1 pt-1 text-[12.5px]'
+                      ? 'gap-8 mt-1.5 pt-1 text-[13px]'
                       : isDense
-                      ? 'gap-10 mt-1.5 pt-1 text-[14px]'
+                      ? 'gap-10 mt-2 pt-1.5 text-[14px]'
                       : 'gap-12 mt-3 pt-2 text-[15.5px]'
                   } text-black font-bold border-t border-dashed border-stone-300 leading-tight`}>
                     <div className="flex flex-col items-center justify-center w-full px-2">
@@ -933,11 +948,11 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'h-1.5'
                           : contFull
-                          ? 'h-2'
-                          : isSuperDense
                           ? 'h-2.5'
-                          : isDense
+                          : isSuperDense
                           ? 'h-3'
+                          : isDense
+                          ? 'h-3.5'
                           : 'h-5'
                       }></div>
                       <div className="w-full max-w-[290px] flex items-baseline justify-center gap-1 leading-tight">
@@ -963,11 +978,11 @@ function ContinuousReceiptPaper({
                           : isUltraDense
                           ? 'h-1.5'
                           : contFull
-                          ? 'h-2'
-                          : isSuperDense
                           ? 'h-2.5'
-                          : isDense
+                          : isSuperDense
                           ? 'h-3'
+                          : isDense
+                          ? 'h-3.5'
                           : 'h-5'
                       }></div>
                       <div className="w-full max-w-[290px] flex items-baseline justify-center gap-1 leading-tight">
@@ -996,7 +1011,7 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'pt-0.5 pb-0.5 gap-2'
                       : contFull
-                      ? 'pt-1 pb-0.5 gap-2'
+                      ? 'pt-1.5 pb-1 gap-2'
                       : isSuperDense
                       ? 'pt-1.5 pb-1 gap-2'
                       : isDense
@@ -1015,14 +1030,14 @@ function ContinuousReceiptPaper({
                             : isUltraDense
                             ? 'text-[11px]'
                             : contFull
-                            ? 'text-[11.5px]'
+                            ? 'text-[12.5px]'
                             : isSuperDense
-                            ? 'text-[13px]'
+                            ? 'text-[13.5px]'
                             : isDense
                             ? 'text-[15px]'
                             : 'text-[16.5px]'
                         } text-black font-black leading-tight italic`}>
-                          *** มีต่อหน้าที่ {pageIdx + 2} (สะสม {runningItemCount} รายการ / {runningQtyTotal.toLocaleString('th-TH')} ชิ้น) ***
+                          *** มีต่อ{isA4 ? 'หน้าที่' : 'แผ่นที่'} {pageIdx + 2} (สะสม {runningItemCount} รายการ / {runningQtyTotal.toLocaleString('th-TH')} ชิ้น) ***
                         </p>
                       </div>
                     </div>
@@ -1037,23 +1052,23 @@ function ContinuousReceiptPaper({
                         : isUltraDense
                         ? 'gap-0.5 text-[11px] leading-tight'
                         : contFull
-                        ? 'gap-0.5 text-[11px] leading-tight'
+                        ? 'gap-0.5 text-[12px] leading-tight'
                         : isSuperDense
-                        ? 'gap-1 text-[12.5px]'
+                        ? 'gap-1 text-[13px]'
                         : isDense
                         ? 'gap-1 text-[14.5px]'
                         : 'gap-1.5 text-[16px]'
                     } font-bold text-black font-mono`}>
                       {pageIdx > 0 && (
                         <div className="flex justify-between items-center text-slate-800">
-                          <span className="font-bold whitespace-nowrap">ยอดยกมาจากหน้าก่อน ({previousItemCount} รายการ / {previousQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
+                          <span className="font-bold whitespace-nowrap">ยอดยกมาจาก{isA4 ? 'หน้าก่อน' : 'แผ่นก่อน'} ({previousItemCount} รายการ / {previousQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
                           <span className="font-black whitespace-nowrap">
                             {previousSubtotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
                         </div>
                       )}
                       <div className="flex justify-between items-center text-slate-800">
-                        <span className="font-bold whitespace-nowrap">ยอดรวมหน้านี้ ({pageItems.length} รายการ / {pageQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
+                        <span className="font-bold whitespace-nowrap">ยอดรวม{isA4 ? 'หน้านี้' : 'แผ่นนี้'} ({pageItems.length} รายการ / {pageQtyTotal.toLocaleString('th-TH')} ชิ้น) :</span>
                         <span className="font-black whitespace-nowrap">
                           {pageSubtotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
@@ -1078,15 +1093,15 @@ function ContinuousReceiptPaper({
                       : isUltraDense
                       ? 'mt-0.5 pt-0.5 text-[10.5px]'
                       : contFull
-                      ? 'mt-0.5 pt-0.5 text-[10.5px]'
+                      ? 'mt-1 pt-1 text-[11.5px]'
                       : isSuperDense
-                      ? 'mt-1 pt-1 text-[12px]'
+                      ? 'mt-1.5 pt-1 text-[12.5px]'
                       : isDense
                       ? 'mt-2 pt-1 text-[13.5px]'
                       : 'mt-3 pt-2 text-[14.5px]'
                   } text-slate-800 font-bold border-t border-dashed border-stone-300 px-1 leading-tight`}>
-                    <span>{isA4 ? 'ใบเสร็จรับเงินขนาด A4' : 'ใบเสร็จรับเงินต่อเนื่อง'} (หน้าที่ {pageIdx + 1} จาก {totalPages} หน้า)</span>
-                    <span className="font-black text-black">โปรดดูยอดรวมสุทธิและลายเซ็นต์ที่หน้า {totalPages}</span>
+                    <span>{isA4 ? `ใบเสร็จรับเงินขนาด A4 (หน้าที่ ${pageIdx + 1} จาก ${totalPages} หน้า)` : `ใบเสร็จรับเงินกระดาษบิล (แผ่นที่ ${pageIdx + 1} จาก ${totalPages} แผ่น)`}</span>
+                    <span className="font-black text-black">โปรดดูยอดรวมสุทธิและลายเซ็นต์ที่{isA4 ? 'หน้า' : 'แผ่น'} {totalPages}</span>
                   </div>
                 </div>
               )}
@@ -1107,8 +1122,11 @@ interface ReceiptViewProps {
   invoiceId?: string;
   setInvoiceId?: React.Dispatch<React.SetStateAction<string>>;
   role?: 'admin' | 'employee';
+  sales?: Sale[];
+  salesLoading?: boolean;
   customers?: Customer[];
   selectedCustId?: string;
+  setSelectedCustId?: (id: string) => void;
   onSelectCustomer?: (id: string) => void;
   customerName?: string;
   setCustomerName?: React.Dispatch<React.SetStateAction<string>>;
@@ -1131,8 +1149,11 @@ export default function ReceiptView({
   invoiceId,
   setInvoiceId,
   role = 'employee',
+  sales: propSales,
+  salesLoading: propSalesLoading,
   customers: propCustomers,
   selectedCustId: propSelectedCustId,
+  setSelectedCustId: propSetSelectedCustId,
   onSelectCustomer: propOnSelectCustomer,
   customerName: propCustomerName,
   setCustomerName: propSetCustomerName,
@@ -1162,9 +1183,9 @@ export default function ReceiptView({
   const unitLabel = paperMode === 'a4' ? 'หน้า' : 'แผ่น';
   const printPinhole = paperMode === 'continuous';
   const paperSize = paperMode === 'a4' ? ('a4' as const) : ('9.5x11' as const);
-  const effectiveLinesPerPage = 35;
+  const effectiveLinesPerPage = paperMode === 'a4' ? 35 : 25;
   const printPaperSize = printPaperMode === 'a4' ? ('a4' as const) : ('9.5x11' as const);
-  const printLinesPerPage = 35;
+  const printLinesPerPage = printPaperMode === 'a4' ? 35 : 25;
   const previewTargetWidth = paperMode === 'a4' ? 794 : 912;
   const previewTargetHeight = paperMode === 'a4' ? 1123 : 1056;
   
@@ -1177,6 +1198,7 @@ export default function ReceiptView({
   const [selectedPreviewPage, setSelectedPreviewPage] = useState<'all' | number>('all');
   const [printPageScope, setPrintPageScope] = useState<'all' | 'selected'>('all');
   const [expandedSummaryPages, setExpandedSummaryPages] = useState<number[]>([]);
+  const [showCompactSummaryDetails, setShowCompactSummaryDetails] = useState<boolean>(false);
   const [showFullPreviewModal, setShowFullPreviewModal] = useState<boolean>(false);
   const [previewModalIntent, setPreviewModalIntent] = useState<'preview' | 'print'>('preview');
 
@@ -1199,10 +1221,13 @@ export default function ReceiptView({
     return () => resizeObserver.disconnect();
   }, [previewTargetWidth]);
 
-  // Sales list states
-  const [allSales, setAllSales] = useState<Sale[]>([]);
-  const [salesLoading, setSalesLoading] = useState<boolean>(true);
+  // Sales list states (prefer centralized props from parent)
+  const [localSales, setLocalSales] = useState<Sale[]>([]);
+  const [localSalesLoading, setLocalSalesLoading] = useState<boolean>(propSales === undefined);
+  const allSales = propSales !== undefined ? propSales : localSales;
+  const salesLoading = propSales !== undefined ? Boolean(propSalesLoading) : localSalesLoading;
   const [manageSearch, setManageSearch] = useState<string>('');
+  const lastSyncedInvoiceRef = React.useRef<string>('');
 
   // Customer/Buyer Info States & Fallbacks
   const [localCustName, setLocalCustName] = useState<string>('');
@@ -1212,7 +1237,7 @@ export default function ReceiptView({
   const [localCustomers, setLocalCustomers] = useState<Customer[]>([]);
   const [localSelectedCustId, setLocalSelectedCustId] = useState<string>('');
 
-  const customers = propCustomers && propCustomers.length > 0 ? propCustomers : localCustomers;
+  const customers = propCustomers !== undefined ? propCustomers : localCustomers;
   const selectedCustId = propSelectedCustId !== undefined ? propSelectedCustId : localSelectedCustId;
   const custName = propCustomerName !== undefined ? propCustomerName : localCustName;
   const setCustName = propSetCustomerName !== undefined ? propSetCustomerName : setLocalCustName;
@@ -1223,10 +1248,10 @@ export default function ReceiptView({
   const custTaxId = propCustomerTaxId !== undefined ? propCustomerTaxId : localCustTaxId;
   const setCustTaxId = propSetCustomerTaxId !== undefined ? propSetCustomerTaxId : setLocalCustTaxId;
 
-  const setSelectedCustId = (id: string) => {
-    if (propOnSelectCustomer) {
-      propOnSelectCustomer(id);
-    } else {
+  const setSelectedCustIdOnly = (id: string) => {
+    if (propSetSelectedCustId) {
+      propSetSelectedCustId(id);
+    } else if (!propOnSelectCustomer) {
       setLocalSelectedCustId(id);
     }
   };
@@ -1301,10 +1326,11 @@ export default function ReceiptView({
     }
   }, [effectiveInvoiceId, subTab]);
 
-  // Load sales history for cancellation/management (Both Admin and Employee can access)
+  // Fallback load sales history only when parent does not provide sales prop
   useEffect(() => {
+    if (propSales !== undefined) return;
     if (!auth.currentUser) {
-      setSalesLoading(false);
+      setLocalSalesLoading(false);
       return;
     }
     const salesCol = collection(db, 'sales');
@@ -1314,18 +1340,18 @@ export default function ReceiptView({
       snapshot.forEach((docSnap) => {
         list.push({ id: docSnap.id, ...docSnap.data() } as Sale);
       });
-      setAllSales(list);
-      setSalesLoading(false);
+      setLocalSales(list);
+      setLocalSalesLoading(false);
     }, (error) => {
-      setSalesLoading(false);
+      setLocalSalesLoading(false);
       handleFirestoreError(error, OperationType.GET, 'sales');
     });
     return () => unsubscribe();
-  }, []);
+  }, [propSales !== undefined]);
 
-  // Load customer lists from Firestore if not provided from parent
+  // Fallback load customer lists from Firestore only if parent did not pass customers prop
   useEffect(() => {
-    if ((propCustomers && propCustomers.length > 0) || !auth.currentUser) return;
+    if (propCustomers !== undefined || !auth.currentUser) return;
     const customersCol = collection(db, 'customers');
     const unsubscribe = onSnapshot(customersCol, (snapshot) => {
       const list: Customer[] = [];
@@ -1337,7 +1363,7 @@ export default function ReceiptView({
       handleFirestoreError(error, OperationType.GET, 'customers');
     });
     return () => unsubscribe();
-  }, [propCustomers]);
+  }, [propCustomers !== undefined]);
 
   const handleSelectCustomer = (id: string) => {
     if (isSavedBill) return;
@@ -1362,50 +1388,52 @@ export default function ReceiptView({
     }
   };
 
-  // Load sale details if invoiceId is provided (e.g., from POS checkout or history selection)
+  // Sync sale details once per invoiceId (never wipe non-member names or overwrite historical snapshots)
   useEffect(() => {
-    if (!invoiceId) return;
-
-    const matchedSale = allSales.find(s => s.id === invoiceId);
-    if (matchedSale) {
-      // Set customer name, phone, address, and tax ID
-      setCustName(matchedSale.customerName || 'ลูกค้าทั่วไป');
-      setCustPhone(matchedSale.customerPhone || '');
-      setCustAddress(matchedSale.customerAddress || '');
-      setCustTaxId(matchedSale.customerTaxId || '');
-      
-      // Look up customer details in our loaded customer list
-      if (matchedSale.customerName && matchedSale.customerName !== 'ลูกค้าทั่วไป') {
-        const matchedCust = customers.find(c => c.name === matchedSale.customerName);
-        if (matchedCust) {
-          if (!matchedSale.customerAddress) setCustAddress(matchedCust.address || '');
-          if (!matchedSale.customerTaxId) setCustTaxId(matchedCust.taxId || '');
-          setSelectedCustId(matchedCust.id);
-        } else {
-          setSelectedCustId('');
-        }
-      } else {
-        setSelectedCustId('');
-      }
-
-      // Populate items
-      if (matchedSale.items && matchedSale.items.length > 0) {
-        const cartItems: CartItem[] = matchedSale.items.map((item) => ({
-          product: {
-            id: item.productId,
-            name: item.name,
-            price: item.price,
-            stock: 9999,
-            category: 'ทั่วไป',
-            imageUrl: '',
-            status: 'พร้อมขาย',
-          },
-          quantity: item.quantity,
-        }));
-        setItems(cartItems);
-      }
-      setDiscount(matchedSale.discount || 0);
+    if (!invoiceId) {
+      lastSyncedInvoiceRef.current = '';
+      return;
     }
+    if (lastSyncedInvoiceRef.current === invoiceId) return;
+
+    const matchedSale = allSales.find((s) => s.id === invoiceId);
+    if (!matchedSale) return;
+
+    lastSyncedInvoiceRef.current = invoiceId;
+
+    // Set exact historical customer snapshot first
+    setCustName(matchedSale.customerName || 'ลูกค้าทั่วไป');
+    setCustPhone(matchedSale.customerPhone || '');
+    setCustAddress(matchedSale.customerAddress || '');
+    setCustTaxId(matchedSale.customerTaxId || '');
+
+    // Match customer profile without overwriting existing snapshot fields or wiping non-members
+    const matchedCust = findMatchedCustomer(matchedSale, customers);
+    if (matchedCust) {
+      if (!matchedSale.customerAddress) setCustAddress(matchedCust.address || '');
+      if (!matchedSale.customerTaxId) setCustTaxId(matchedCust.taxId || '');
+      setSelectedCustIdOnly(matchedCust.id);
+    } else {
+      setSelectedCustIdOnly('');
+    }
+
+    // Populate items
+    if (matchedSale.items && matchedSale.items.length > 0) {
+      const cartItems: CartItem[] = matchedSale.items.map((item) => ({
+        product: {
+          id: item.productId,
+          name: item.name,
+          price: item.price,
+          stock: 9999,
+          category: 'ทั่วไป',
+          imageUrl: '',
+          status: 'พร้อมขาย',
+        },
+        quantity: item.quantity,
+      }));
+      setItems(cartItems);
+    }
+    setDiscount(matchedSale.discount || 0);
   }, [invoiceId, allSales, customers, setItems, setDiscount]);
 
   const handleAddCustomItem = (e: React.FormEvent) => {
@@ -1560,6 +1588,8 @@ export default function ReceiptView({
       quantity: item.quantity,
     }));
 
+    lastSyncedInvoiceRef.current = sale.id;
+
     // Set invoiceId and items
     if (setInvoiceId) {
       setInvoiceId(sale.id);
@@ -1567,24 +1597,20 @@ export default function ReceiptView({
     setItems(cartItems);
     setDiscount(sale.discount || 0);
     
-    // Set customer states
+    // Set exact historical customer snapshot
     setCustName(sale.customerName || 'ลูกค้าทั่วไป');
     setCustPhone(sale.customerPhone || '');
     setCustAddress(sale.customerAddress || '');
     setCustTaxId(sale.customerTaxId || '');
     
-    // Query/lookup customer full address and tax id from current customers list if missing
-    if (sale.customerName && sale.customerName !== 'ลูกค้าทั่วไป') {
-      const matchedCust = customers.find(c => c.name === sale.customerName);
-      if (matchedCust) {
-        if (!sale.customerAddress) setCustAddress(matchedCust.address || '');
-        if (!sale.customerTaxId) setCustTaxId(matchedCust.taxId || '');
-        setSelectedCustId(matchedCust.id);
-      } else {
-        setSelectedCustId('');
-      }
+    // Lookup matching customer profile without wiping non-member names or overwriting snapshot fields
+    const matchedCust = findMatchedCustomer(sale, customers);
+    if (matchedCust) {
+      if (!sale.customerAddress) setCustAddress(matchedCust.address || '');
+      if (!sale.customerTaxId) setCustTaxId(matchedCust.taxId || '');
+      setSelectedCustIdOnly(matchedCust.id);
     } else {
-      setSelectedCustId('');
+      setSelectedCustIdOnly('');
     }
 
     // Switch to create view tab
@@ -1765,34 +1791,53 @@ export default function ReceiptView({
     try {
       await runTransaction(db, async (transaction) => {
         const saleRef = doc(db, 'sales', finalInvoiceNumber);
-        const existingSaleDoc = await transaction.get(saleRef);
+
+        // Aggregate required quantities per unique catalog productId so duplicate rows are checked & updated accurately
+        const requiredByProductId = new Map<string, { qty: number; name: string }>();
+        for (const item of items) {
+          const prodId = String(item.product.id);
+          if (prodId.startsWith('custom-') || prodId.startsWith('sample-')) {
+            continue;
+          }
+          const existing = requiredByProductId.get(prodId);
+          if (existing) {
+            existing.qty += item.quantity;
+          } else {
+            requiredByProductId.set(prodId, { qty: item.quantity, name: item.product.name });
+          }
+        }
+
+        const uniqueProductEntries = Array.from(requiredByProductId.entries());
+        const prodRefs = uniqueProductEntries.map(([prodId]) => doc(db, 'products', prodId));
+
+        // Read invoice doc and all product stocks in parallel (1 round-trip instead of N sequential reads)
+        const [existingSaleDoc, ...prodDocs] = await Promise.all([
+          transaction.get(saleRef),
+          ...prodRefs.map((ref) => transaction.get(ref)),
+        ]);
+
         if (existingSaleDoc.exists()) {
           throw new Error(`เลขที่ใบเสร็จ #${finalInvoiceNumber} มีอยู่ในระบบแล้ว ระบบได้อัปเดตเลขที่ถัดไปให้ใหม่ กรุณากดทำรายการอีกครั้ง`);
         }
 
-        // 1. Fetch current product stocks and check availability
+        // 1. Validate stocks for every unique catalog product
         const prodDataList: { ref: any; newStock: number; newStatus: string }[] = [];
-        
-        for (const item of items) {
-          // If custom item or sample item, bypass product catalog stock check
-          if (item.product.id.startsWith('custom-') || item.product.id.startsWith('sample-')) {
-            continue;
-          }
-          const prodRef = doc(db, 'products', item.product.id);
-          const prodDoc = await transaction.get(prodRef);
+        for (let idx = 0; idx < uniqueProductEntries.length; idx++) {
+          const [, info] = uniqueProductEntries[idx];
+          const prodDoc = prodDocs[idx];
           if (!prodDoc.exists()) {
             continue;
           }
           const currentStock = prodDoc.data().stock || 0;
-          if (currentStock < item.quantity) {
-            throw new Error(`สินค้า "${item.product.name}" มีสต็อกไม่เพียงพอ (เหลือ ${currentStock} ชิ้น)`);
+          if (currentStock < info.qty) {
+            throw new Error(`สินค้า "${info.name}" มีสต็อกไม่เพียงพอ (เหลือ ${currentStock} ชิ้น)`);
           }
-          const newStock = currentStock - item.quantity;
+          const newStock = currentStock - info.qty;
           const newStatus = newStock === 0 ? 'หมดสต็อก' : newStock <= 15 ? 'ใกล้หมด' : 'พร้อมขาย';
-          prodDataList.push({ ref: prodRef, newStock, newStatus });
+          prodDataList.push({ ref: prodRefs[idx], newStock, newStatus });
         }
 
-        // 2. Perform all updates
+        // 2. Perform all stock updates atomically
         for (const prod of prodDataList) {
           transaction.update(prod.ref, {
             stock: prod.newStock,
@@ -1845,6 +1890,13 @@ export default function ReceiptView({
   };
 
   const handlePrint = (targetMode: 'continuous' | 'a4' = 'continuous') => {
+    void executeConfirmedPrint(targetMode, 'all');
+  };
+
+  const executeConfirmedPrint = async (
+    targetMode: 'continuous' | 'a4' = paperMode,
+    scopeOverride?: 'all' | 'selected'
+  ) => {
     if (isPrinted || isSavingSale) return;
     if (items.length === 0) {
       setAlertTitle('คำเตือน');
@@ -1852,27 +1904,24 @@ export default function ReceiptView({
       setAlertOpen(true);
       return;
     }
+    const needsDomSync =
+      printPaperMode !== targetMode || (scopeOverride !== undefined && printPageScope !== scopeOverride);
     setPaperMode(targetMode);
     setPrintPaperMode(targetMode);
-    setSelectedPreviewPage('all');
-    setPrintPageScope('all');
-    setPreviewModalIntent('print');
-    setShowFullPreviewModal(true);
-  };
-
-  const executeConfirmedPrint = async (targetMode: 'continuous' | 'a4' = paperMode) => {
-    if (isPrinted || isSavingSale) return;
-    setPaperMode(targetMode);
-    setPrintPaperMode(targetMode);
+    if (scopeOverride) {
+      setPrintPageScope(scopeOverride);
+    }
     setActivePrintMode(targetMode);
     setIsPrinted(true);
     try {
       const invoiceNum = await saveSaleToFirestore({ keepAfterSave: true });
       if (invoiceNum) {
-        // Wait two frames so the print portal DOM and @page rules match the chosen paper size before printing
-        await new Promise<void>((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        });
+        // Only wait a frame when the print portal paper mode or page scope actually changed
+        if (needsDomSync) {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => resolve());
+          });
+        }
         try {
           window.focus();
           window.print();
@@ -1933,12 +1982,6 @@ export default function ReceiptView({
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
               <h2 className="text-2xl font-extrabold text-slate-900">ออกใบเสร็จรับเงิน</h2>
-              {effectiveInvoiceId && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>บันทึกแล้ว • เลขที่บิล: #{effectiveInvoiceId} (พิมพ์ซ้ำได้ไม่สร้างบิลซ้ำ)</span>
-                </span>
-              )}
             </div>
             <p className="text-base text-slate-600 mt-1 font-medium">สร้างรายการขาย พิมพ์ใบเสร็จ และจัดการยกเลิกบิล</p>
           </div>
@@ -2158,21 +2201,6 @@ export default function ReceiptView({
           
           {/* Left Column: Customer Details & Items in Bill (Span 5/12 on desktop for ideal balance) */}
           <div className="lg:col-span-5 xl:col-span-5 flex flex-col gap-5">
-
-            {/* Read-only lock notice when viewing/reprinting an already saved invoice */}
-            {isSavedBill && (
-              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start justify-between gap-3 shadow-2xs">
-                <div className="flex items-start gap-2.5">
-                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="text-xs sm:text-sm text-amber-950">
-                    <p className="font-bold">โหมดพิมพ์ซ้ำอย่างเดียว (ล็อกการแก้ไขบิล #{effectiveInvoiceId})</p>
-                    <p className="text-amber-800 mt-0.5 leading-snug">
-                      บิลนี้บันทึกยอดลงระบบและตัดสต็อกแล้ว จึงล็อกรายการเพื่อป้องกันยอดไม่ตรงกับรายงาน หากต้องการออกบิลใหม่ให้กดปุ่ม "เริ่มบิลใหม่"
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
 
             {/* Customer Information Panel */}
             <div className="bg-white border border-slate-150 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col gap-4">
@@ -2479,10 +2507,10 @@ export default function ReceiptView({
                 >
                   <div className="flex flex-col">
                     <span className="text-sm font-bold whitespace-nowrap">
-                      กระดาษต่อเนื่อง 9.5"×11"
+                      กระดาษบิล
                     </span>
                     <span className={`text-xs ${paperMode === 'continuous' ? 'text-slate-300' : 'text-slate-500'}`}>
-                      สูงสุด 35 รายการ/แผ่น
+                      สูงสุด 25 รายการ/แผ่น
                     </span>
                   </div>
                   <span className={`text-xs font-bold whitespace-nowrap shrink-0 ${paperMode === 'continuous' ? 'text-emerald-300' : 'text-slate-400'}`}>
@@ -2501,7 +2529,7 @@ export default function ReceiptView({
                 >
                   <div className="flex flex-col">
                     <span className="text-sm font-bold whitespace-nowrap">
-                      กระดาษ A4 แนวตั้ง
+                      กระดาษ A4
                     </span>
                     <span className={`text-xs ${paperMode === 'a4' ? 'text-emerald-100' : 'text-slate-500'}`}>
                       สูงสุด 35 รายการ/หน้า
@@ -2582,256 +2610,202 @@ export default function ReceiptView({
             </div>
             
             {items.length > 0 && (
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <h4 className="text-sm sm:text-base font-bold text-slate-900">
-                      สรุปข้อมูลและยอดคำนวณก่อนพิมพ์ (เช็กข้อมูลครบถ้วน)
-                    </h4>
-                  </div>
-                  <span className="text-xs sm:text-sm font-bold text-slate-700 tabular-nums">
-                    ครบทั้ง {items.length} รายการ · {totalQty.toLocaleString('th-TH')} ชิ้น · {totalPages} {unitLabel}
-                  </span>
-                </div>
-
-                {/* Metadata summary strip: Invoice, Paper, Customer */}
-                <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 flex flex-col gap-1 text-xs sm:text-sm text-slate-700">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="font-bold text-slate-900">
-                      เลขที่บิล: <span className="font-mono tabular-nums">#{invoiceNumber}</span>
-                      <span className="mx-1.5 text-slate-400">·</span>
-                      วันที่: <span className="font-medium">{todayStr}</span>
-                    </span>
-                    <span className="font-bold text-slate-800">
-                      รูปแบบ: {paperMode === 'a4' ? 'กระดาษ A4 แนวตั้ง (35/หน้า)' : 'กระดาษต่อเนื่อง 9.5"×11" (35/แผ่น)'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap text-xs sm:text-sm">
-                    <span>
-                      ลูกค้า: <strong className="text-slate-950">{custName || 'ลูกค้าทั่วไป'}</strong>
-                    </span>
-                    <span className="text-slate-300">|</span>
-                    <span>
-                      โทร: <strong className="font-mono tabular-nums text-slate-900">{custPhone || '-'}</strong>
-                    </span>
-                    <span className="text-slate-300">|</span>
-                    <span>
-                      เลขผู้เสียภาษี: <strong className="font-mono tabular-nums text-slate-900">{custTaxId || '-'}</strong>
-                    </span>
-                  </div>
-                  {custAddress && (
-                    <div className="text-xs text-slate-600 leading-snug">
-                      ที่อยู่: <span className="text-slate-800 font-medium">{custAddress}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold">
-                        <th className="py-2 px-2.5 whitespace-nowrap">{unitLabel}ที่</th>
-                        <th className="py-2 px-2.5 whitespace-nowrap">รายการ (ออเดอร์)</th>
-                        <th className="py-2 px-2.5 text-right whitespace-nowrap">จำนวนชิ้น</th>
-                        <th className="py-2 px-2.5 text-right whitespace-nowrap">ยอดยกมา</th>
-                        <th className="py-2 px-2.5 text-right whitespace-nowrap">ยอด{unitLabel}นี้</th>
-                        <th className="py-2 px-2.5 text-right whitespace-nowrap">ยอดสะสม / ยอดยกไป</th>
-                        {totalPages > 1 && <th className="py-2 px-2.5 text-center whitespace-nowrap">ดูตัวอย่าง</th>}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {pageSummaries.map((p) => {
-                        const isSelected = selectedPreviewPage === p.pageIndex;
-                        return (
-                          <tr
-                            key={`summary-row-${p.pageIndex}`}
-                            onClick={() => totalPages > 1 && setSelectedPreviewPage(p.pageIndex)}
-                            className={`transition-colors ${totalPages > 1 ? 'cursor-pointer' : ''} ${
-                              isSelected ? 'bg-slate-100/90' : 'hover:bg-slate-50'
-                            }`}
-                          >
-                            <td className="py-2 px-2.5 font-bold text-slate-900 whitespace-nowrap tabular-nums">
-                              {unitLabel}ที่ {p.pageNumber}
-                            </td>
-                            <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap tabular-nums">
-                              #{p.startItem}–{p.endItem} ({p.itemCount})
-                            </td>
-                            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                              {p.pageQty.toLocaleString('th-TH')} (สะสม {p.carryOutQty.toLocaleString('th-TH')})
-                            </td>
-                            <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                              {p.pageIndex === 0 ? '-' : `฿${p.carryIn.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                            </td>
-                            <td className="py-2 px-2.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
-                              ฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </td>
-                            <td className="py-2 px-2.5 text-right font-mono font-bold tabular-nums text-slate-950 whitespace-nowrap">
-                              ฿{p.carryOut.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </td>
-                            {totalPages > 1 && (
-                              <td className="py-2 px-2.5 text-center whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedPreviewPage(p.pageIndex);
-                                  }}
-                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
-                                    isSelected
-                                      ? 'bg-slate-950 text-white border-slate-950'
-                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  {isSelected ? 'กำลังแสดง' : `ดู${unitLabel} ${p.pageNumber}`}
-                                </button>
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Itemized Per-Page Order List (shows carried-over items clearly) */}
-                <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
-                  <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 bg-slate-100/80 border-b border-slate-200">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs sm:text-sm font-bold text-slate-900">
-                        รายการออเดอร์แยกตาม{paperMode === 'a4' ? 'หน้า A4' : 'แผ่น'}
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs flex flex-col gap-2.5">
+                {/* Compact Essential Summary */}
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="flex flex-col gap-1 min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="text-sm font-bold text-slate-950 font-mono tabular-nums">
+                        #{invoiceNumber}
                       </span>
-                      {totalPages > 1 && (
-                        <span className="text-[11px] sm:text-xs font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
-                          ยกออเดอร์ไปหน้าถัดไป {totalPages - 1} หน้า · แสดงครบทุกหน้า
-                        </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-sm font-bold text-slate-900 truncate">
+                        {custName || 'ลูกค้าทั่วไป'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs text-slate-600 tabular-nums">
+                      <span>{paperMode === 'a4' ? 'กระดาษ A4' : 'กระดาษบิล'}</span>
+                      <span className="text-slate-300">·</span>
+                      <span>
+                        {items.length} รายการ · {totalQty.toLocaleString('th-TH')} ชิ้น · {totalPages} {unitLabel}
+                      </span>
+                      {effectiveDiscount > 0 && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-amber-700 font-semibold">
+                            ส่วนลด ฿{effectiveDiscount.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={toggleAllSummaryPages}
-                      className="text-xs font-bold text-slate-700 hover:text-slate-950 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors"
-                    >
-                      {expandedSummaryPages.length === totalPages ? 'ย่อรายการทั้งหมด' : 'กางดูทุกรายการทุกหน้า'}
-                    </button>
                   </div>
+                  <div className="text-right shrink-0 ml-auto">
+                    <div className="text-[11px] font-semibold text-slate-500 leading-none mb-1">ยอดสุทธิ</div>
+                    <div className="font-mono tabular-nums text-lg sm:text-xl font-black text-slate-950 leading-none">
+                      ฿{netTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                </div>
 
-                  <div className="divide-y divide-slate-200">
-                    {pageSummaries.map((p) => {
-                      const isExpanded = expandedSummaryPages.includes(p.pageIndex);
-                      const unitLabel = paperMode === 'a4' ? 'หน้า' : 'แผ่น';
-                      return (
-                        <div key={`workspace-page-items-${p.pageIndex}`} className="bg-white">
-                          <button
-                            type="button"
-                            onClick={() => toggleSummaryPage(p.pageIndex)}
-                            className="w-full px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-left hover:bg-slate-50 transition-colors cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs sm:text-sm font-bold text-slate-950 tabular-nums">
-                                {unitLabel}ที่ {p.pageNumber} / {totalPages}
-                              </span>
-                              <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">
-                                (#{p.startItem}–#{p.endItem} · {p.itemCount} รายการ · {p.pageQty.toLocaleString('th-TH')} ชิ้น)
-                              </span>
-                              {p.pageIndex > 0 && (
-                                <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                                  ยกออเดอร์มาจาก{unitLabel}ที่ {p.pageIndex}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2.5 ml-auto">
-                              <span className="text-xs sm:text-sm font-mono font-bold text-slate-900 tabular-nums">
-                                ฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </span>
-                              {isExpanded ? (
-                                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-                              ) : (
-                                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                              )}
-                            </div>
-                          </button>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 flex-wrap">
+                  <span className="text-xs text-slate-500 truncate">
+                    {thaiBaht(netTotal)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCompactSummaryDetails((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer shrink-0 ml-auto"
+                  >
+                    <span>
+                      {showCompactSummaryDetails
+                        ? 'ซ่อนรายละเอียด'
+                        : `ดูรายละเอียดแยกตาม${unitLabel}`}
+                    </span>
+                    {showCompactSummaryDetails ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                  </button>
+                </div>
 
-                          {isExpanded && (
-                            <div className="border-t border-slate-100 bg-slate-50/40 px-3 py-2">
-                              {p.pageIndex > 0 && (
-                                <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-amber-50/80 border border-amber-200/80 text-xs text-amber-950 flex items-center justify-between gap-2 flex-wrap">
-                                  <span className="font-bold">
-                                    ยอดยกมาจาก{unitLabel}ก่อน: {p.startItem - 1} รายการ · {p.carryInQty.toLocaleString('th-TH')} ชิ้น
-                                  </span>
-                                  <span className="font-mono font-bold tabular-nums">
-                                    ฿{p.carryIn.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                  </span>
-                                </div>
-                              )}
-                              <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
-                                <table className="w-full text-left border-collapse text-xs">
-                                  <thead>
-                                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                                      <th className="py-1.5 px-2 w-12 text-center">ลำดับ</th>
-                                      <th className="py-1.5 px-2">รายการสินค้า</th>
-                                      <th className="py-1.5 px-2 text-right whitespace-nowrap">จำนวน</th>
-                                      <th className="py-1.5 px-2 text-right whitespace-nowrap">ราคา/หน่วย</th>
-                                      <th className="py-1.5 px-2 text-right whitespace-nowrap">รวมเงิน</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {p.pageItems.map((item, itemIdx) => (
-                                      <tr key={`ws-pg-${p.pageIndex}-item-${item.product.id}-${itemIdx}`} className="hover:bg-slate-50/70">
-                                        <td className="py-1.5 px-2 text-center font-mono tabular-nums text-slate-500">
-                                          {p.startItem + itemIdx}
-                                        </td>
-                                        <td className="py-1.5 px-2 font-medium text-slate-900">
-                                          {item.product.name}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                                          {item.quantity.toLocaleString('th-TH')}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                                          ฿{item.product.price.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-right font-mono font-bold tabular-nums text-slate-950 whitespace-nowrap">
-                                          ฿{(item.product.price * item.quantity).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                              <div className="mt-2 flex items-center justify-between gap-2 flex-wrap text-xs font-bold text-slate-700 px-1">
-                                <span>
-                                  รวมเฉพาะ{unitLabel}ที่ {p.pageNumber}: {p.itemCount} รายการ · {p.pageQty.toLocaleString('th-TH')} ชิ้น
-                                </span>
-                                <div className="flex items-center gap-3 font-mono tabular-nums">
-                                  <span>
-                                    ยอด{unitLabel}นี้: <strong className="text-slate-950">฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                                  </span>
-                                  {totalPages > 1 && (
-                                    <span>
-                                      ยอดสะสม ({p.endItem} รายการ · {p.carryOutQty.toLocaleString('th-TH')} ชิ้น):{' '}
-                                      <strong className="text-emerald-700">฿{p.carryOut.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          )}
+                {/* Collapsible Details Panel */}
+                {showCompactSummaryDetails && (
+                  <div className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
+                    {/* Compact customer & bill info */}
+                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 text-xs text-slate-700 flex flex-col gap-0.5">
+                      <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap">
+                        <span>วันที่: <strong className="text-slate-900">{todayStr}</strong></span>
+                        <span>โทร: <strong className="font-mono tabular-nums text-slate-900">{custPhone || '-'}</strong></span>
+                        {custTaxId && (
+                          <span>เลขผู้เสียภาษี: <strong className="font-mono tabular-nums text-slate-900">{custTaxId}</strong></span>
+                        )}
+                      </div>
+                      {custAddress && (
+                        <div className="text-slate-600 break-words">
+                          ที่อยู่: <span className="text-slate-800">{custAddress}</span>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                      )}
+                    </div>
 
-                <div className="flex items-center justify-between flex-wrap gap-2 pt-1 text-xs sm:text-sm font-bold text-slate-800">
-                  <span>
-                    รวมครบทุก{unitLabel} ({items.length} รายการ · {totalQty.toLocaleString('th-TH')} ชิ้น)
-                    {effectiveDiscount > 0 && ` · หักส่วนลด ฿${effectiveDiscount.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                    <span className="block sm:inline sm:ml-2 text-slate-500 font-medium">({thaiBaht(netTotal)})</span>
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-950 text-sm sm:text-base font-black">
-                    ยอดสุทธิรวมทั้งหมด: ฿{netTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </span>
-                </div>
+                    {/* Responsive per-page breakdown (no horizontal scroll) */}
+                    <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-100/80 border-b border-slate-200">
+                        <span className="text-xs font-bold text-slate-900">
+                          รายละเอียดแยกตาม{unitLabel} ({totalPages} {unitLabel})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={toggleAllSummaryPages}
+                          className="text-[11px] font-bold text-slate-700 hover:text-slate-950 px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors"
+                        >
+                          {expandedSummaryPages.length === totalPages ? 'ย่อทั้งหมด' : 'กางทุกรายการ'}
+                        </button>
+                      </div>
+
+                      <div className="divide-y divide-slate-200">
+                        {pageSummaries.map((p) => {
+                          const isExpanded = expandedSummaryPages.includes(p.pageIndex);
+                          const isSelected = selectedPreviewPage === p.pageIndex;
+                          return (
+                            <div key={`workspace-page-items-${p.pageIndex}`} className="bg-white">
+                              <div className="px-3 py-2 flex flex-col gap-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSummaryPage(p.pageIndex)}
+                                    className="flex items-center gap-1.5 flex-wrap text-left flex-1 min-w-0 cursor-pointer"
+                                  >
+                                    <span className="text-xs font-bold text-slate-950 tabular-nums">
+                                      {unitLabel}ที่ {p.pageNumber}/{totalPages}
+                                    </span>
+                                    <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                                      #{p.startItem}–#{p.endItem} · {p.itemCount} รายการ · {p.pageQty.toLocaleString('th-TH')} ชิ้น
+                                    </span>
+                                  </button>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="text-xs font-mono font-bold text-slate-950 tabular-nums">
+                                      ฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleSummaryPage(p.pageIndex)}
+                                      className="p-0.5 rounded hover:bg-slate-100 cursor-pointer text-slate-500"
+                                      aria-label={isExpanded ? 'ย่อรายการ' : 'ดูรายการ'}
+                                    >
+                                      {isExpanded ? (
+                                        <ChevronUp className="w-4 h-4" />
+                                      ) : (
+                                        <ChevronDown className="w-4 h-4" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {totalPages > 1 && (
+                                  <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-600">
+                                    <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap font-mono tabular-nums">
+                                      {p.pageIndex > 0 && (
+                                        <span>
+                                          ยกมา: <strong className="text-slate-800">฿{p.carryIn.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        </span>
+                                      )}
+                                      <span>
+                                        สะสม: <strong className="text-emerald-700">฿{p.carryOut.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedPreviewPage(p.pageIndex)}
+                                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
+                                        isSelected
+                                          ? 'bg-slate-950 text-white border-slate-950'
+                                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {isSelected ? 'กำลังแสดง' : `ดู${unitLabel} ${p.pageNumber}`}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {isExpanded && (
+                                <div className="border-t border-slate-100 bg-slate-50/40 px-3 py-2">
+                                  <div className="divide-y divide-slate-100 bg-white border border-slate-200/80 rounded-lg overflow-hidden">
+                                    {p.pageItems.map((item, itemIdx) => (
+                                      <div
+                                        key={`ws-pg-${p.pageIndex}-item-${item.product.id}-${itemIdx}`}
+                                        className="px-2.5 py-1.5 flex items-start justify-between gap-2 text-xs hover:bg-slate-50/70"
+                                      >
+                                        <div className="min-w-0 flex-1 flex items-start gap-1.5">
+                                          <span className="font-mono tabular-nums text-slate-400 shrink-0 w-5 text-right">
+                                            {p.startItem + itemIdx}.
+                                          </span>
+                                          <div className="min-w-0">
+                                            <div className="font-medium text-slate-900 break-words leading-snug">
+                                              {item.product.name}
+                                            </div>
+                                            <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                                              {item.quantity.toLocaleString('th-TH')} × ฿{item.product.price.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <span className="font-mono font-bold tabular-nums text-slate-950 shrink-0 whitespace-nowrap">
+                                          ฿{(item.product.price * item.quantity).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2922,9 +2896,7 @@ export default function ReceiptView({
                     <>
                       <Printer className="w-4 h-4 shrink-0" />
                       <span>
-                        {effectiveInvoiceId
-                          ? `พิมพ์ซ้ำต่อเนื่อง (#${effectiveInvoiceId})`
-                          : 'สั่งพิมพ์กระดาษต่อเนื่อง (35/แผ่น)'}
+                        {effectiveInvoiceId ? 'พิมพ์ซ้ำกระดาษบิล' : 'สั่งพิมพ์กระดาษบิล'}
                       </span>
                     </>
                   )}
@@ -2944,15 +2916,13 @@ export default function ReceiptView({
                   {(isPrinted || isSavingSale) && activePrintMode === 'a4' ? (
                     <>
                       <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                      <span>{isSavingSale ? 'กำลังบันทึกข้อมูลบิล...' : 'กำลังสั่งพิมพ์ A4...'}</span>
+                      <span>{isSavingSale ? 'กำลังบันทึกข้อมูลบิล...' : 'กำลังสั่งพิมพ์กระดาษ A4...'}</span>
                     </>
                   ) : (
                     <>
                       <FileText className="w-4 h-4 shrink-0" />
                       <span>
-                        {effectiveInvoiceId
-                          ? `พิมพ์ซ้ำกระดาษ A4${totalPages > 1 ? ` (${totalPages} หน้า)` : ''} (#${effectiveInvoiceId})`
-                          : `สั่งพิมพ์กระดาษ A4${items.length > 0 ? ` (${totalPages} หน้า)` : ' (35/หน้า)'}`}
+                        {effectiveInvoiceId ? 'พิมพ์ซ้ำกระดาษ A4' : 'สั่งพิมพ์กระดาษ A4'}
                       </span>
                     </>
                   )}
@@ -3061,32 +3031,19 @@ export default function ReceiptView({
         document.body
       )}
 
-      {/* Full 100% Pre-Print Inspection & Confirmation Modal */}
+      {/* Full 100% Receipt-Only Preview Modal */}
       {showFullPreviewModal && (
         <div className="fixed inset-0 bg-slate-950/80 z-50 flex flex-col items-center justify-start p-3 sm:p-6 overflow-y-auto backdrop-blur-xs">
           <div className="w-full max-w-[980px] flex flex-col gap-3 pb-8">
-            {/* Top Bar */}
+            {/* Minimal Top Bar */}
             <div className="flex items-center justify-between gap-3 flex-wrap py-2 text-white">
-              <div className="flex items-center gap-3">
-                <Receipt className="w-6 h-6 text-emerald-400 shrink-0" />
-                <div>
-                  <h3 className="font-bold text-base sm:text-lg">
-                    {previewModalIntent === 'print'
-                      ? 'ตรวจสอบข้อมูลและตัวอย่างใบเสร็จก่อนสั่งพิมพ์จริง'
-                      : paperMode === 'a4'
-                      ? 'ภาพตัวอย่างใบเสร็จกระดาษ A4 100% (ตรงตามการพิมพ์จริง 1:1)'
-                      : 'ภาพตัวอย่างใบเสร็จต่อเนื่อง 100% (ตรงตามการพิมพ์จริง 1:1)'}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-slate-300">
-                    {paperMode === 'a4'
-                      ? `กระดาษ A4 แนวตั้ง (210mm × 297mm) · ทั้งหมด ${totalPages} หน้า (สูงสุด 35 รายการ/หน้า)`
-                      : `กระดาษต่อเนื่อง 9.5" × 11" · ทั้งหมด ${totalPages} แผ่น (สูงสุด 35 รายการ/แผ่น)`}
-                    <span className="mx-1.5">·</span>
-                    {effectiveInvoiceId
-                      ? `บันทึกแล้ว (#${effectiveInvoiceId}) พร้อมพิมพ์ซ้ำโดยไม่สร้างบิลซ้ำ`
-                      : 'ยังไม่บันทึก — ระบบจะบันทึกบิลและตัดสต็อกเมื่อกดยืนยันสั่งพิมพ์จริง'}
-                  </p>
-                </div>
+              <div className="flex items-center gap-2.5">
+                <Receipt className="w-5 h-5 text-emerald-400 shrink-0" />
+                <h3 className="font-bold text-base sm:text-lg">
+                  {paperMode === 'a4'
+                    ? `ตัวอย่างใบเสร็จกระดาษ A4 (${totalPages} หน้า)`
+                    : `ตัวอย่างใบเสร็จกระดาษบิล (${totalPages} แผ่น)`}
+                </h3>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <div className="flex items-center gap-1 bg-white/10 p-1 rounded-xl text-xs sm:text-sm font-bold">
@@ -3097,7 +3054,7 @@ export default function ReceiptView({
                       paperMode === 'continuous' ? 'bg-white text-slate-950' : 'text-white/80 hover:text-white'
                     }`}
                   >
-                    ต่อเนื่อง 9.5"×11"
+                    กระดาษบิล
                   </button>
                   <button
                     type="button"
@@ -3106,7 +3063,7 @@ export default function ReceiptView({
                       paperMode === 'a4' ? 'bg-white text-slate-950' : 'text-white/80 hover:text-white'
                     }`}
                   >
-                    กระดาษ A4 ({totalPages} หน้า)
+                    กระดาษ A4
                   </button>
                 </div>
                 {totalPages > 1 && (
@@ -3127,7 +3084,10 @@ export default function ReceiptView({
                       <button
                         key={`modal-tab-${p.pageIndex}`}
                         type="button"
-                        onClick={() => setSelectedPreviewPage(p.pageIndex)}
+                        onClick={() => {
+                          setSelectedPreviewPage(p.pageIndex);
+                          setPrintPageScope('selected');
+                        }}
                         className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                           selectedPreviewPage === p.pageIndex ? 'bg-white text-slate-950' : 'text-white/80 hover:text-white'
                         }`}
@@ -3139,363 +3099,44 @@ export default function ReceiptView({
                 )}
                 <button
                   type="button"
+                  onClick={() => executeConfirmedPrint(paperMode)}
+                  disabled={items.length === 0 || isSavingSale || isPrinted}
+                  className={`px-3.5 py-1.5 rounded-xl text-white text-xs sm:text-sm font-bold shadow-sm flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 ${
+                    paperMode === 'a4'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-slate-800 hover:bg-slate-700 border border-white/20'
+                  }`}
+                >
+                  {isSavingSale || isPrinted ? (
+                    <>
+                      <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-white"></div>
+                      <span>กำลังพิมพ์...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Printer className="w-4 h-4 shrink-0" />
+                      <span>
+                        {totalPages > 1 && printPageScope === 'selected' && typeof selectedPreviewPage === 'number'
+                          ? `พิมพ์${paperMode === 'a4' ? 'หน้า' : 'แผ่น'}ที่ ${selectedPreviewPage + 1}`
+                          : effectiveInvoiceId
+                          ? paperMode === 'a4'
+                            ? 'พิมพ์ซ้ำกระดาษ A4'
+                            : 'พิมพ์ซ้ำกระดาษบิล'
+                          : paperMode === 'a4'
+                          ? 'สั่งพิมพ์กระดาษ A4'
+                          : 'สั่งพิมพ์กระดาษบิล'}
+                      </span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowFullPreviewModal(false)}
                   disabled={isSavingSale || isPrinted}
                   className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer transition-colors disabled:opacity-40"
                 >
-                  <X className="w-6 h-6" />
+                  <X className="w-5 h-5" />
                 </button>
-              </div>
-            </div>
-
-            {/* Complete Pre-Print Data Inspection Panel */}
-            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-lg flex flex-col gap-3 text-slate-900">
-              <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 pb-2.5">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                  <h4 className="font-bold text-sm sm:text-base text-slate-950">
-                    ข้อมูลตรวจสอบก่อนพิมพ์ใบเสร็จรับเงิน (ครบทั้งหัวบิล ลูกค้า รายการแยกหน้า และยอดเงิน)
-                  </h4>
-                </div>
-                <span className="text-xs sm:text-sm font-bold text-slate-700 font-mono tabular-nums">
-                  บิล #{invoiceNumber} · {totalPages} แผ่น · {items.length} รายการ · {totalQty.toLocaleString('th-TH')} ชิ้น
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col gap-1">
-                  <div className="font-bold text-slate-900">ข้อมูลหัวบิลและร้านค้า</div>
-                  <div>ร้านสุเมธค้าข้าว · สาขาโค้งวัดดอนกระถิน / สาขาดอนเนียง</div>
-                  <div>
-                    เลขที่บิล: <strong className="font-mono tabular-nums text-slate-950">#{invoiceNumber}</strong>
-                    <span className="mx-2 text-slate-300">|</span>
-                    วันที่: <strong>{todayStr}</strong>
-                  </div>
-                  <div>
-                    กระดาษ: <strong>{paperMode === 'a4' ? 'A4 แนวตั้ง (สูงสุด 35 รายการ/หน้า)' : 'กระดาษต่อเนื่อง 9.5"×11" (สูงสุด 35 รายการ/แผ่น)'}</strong>
-                  </div>
-                </div>
-
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col gap-1">
-                  <div className="font-bold text-slate-900">ข้อมูลลูกค้าในใบเสร็จ</div>
-                  <div>
-                    ชื่อลูกค้า: <strong className="text-slate-950">{custName || 'ลูกค้าทั่วไป'}</strong>
-                  </div>
-                  <div>
-                    เบอร์โทร: <strong className="font-mono tabular-nums">{custPhone || '-'}</strong>
-                    <span className="mx-2 text-slate-300">|</span>
-                    เลขผู้เสียภาษี: <strong className="font-mono tabular-nums">{custTaxId || '-'}</strong>
-                  </div>
-                  <div className="break-words">
-                    ที่อยู่: <span className="font-medium text-slate-800">{custAddress || '-'}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Page-by-page breakdown table */}
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                  <thead>
-                    <tr className="bg-slate-100/80 border-b border-slate-200 text-slate-700 font-bold">
-                      <th className="py-2 px-2.5 whitespace-nowrap">แผ่นที่</th>
-                      <th className="py-2 px-2.5 whitespace-nowrap">ช่วงออเดอร์</th>
-                      <th className="py-2 px-2.5 text-right whitespace-nowrap">จำนวนรายการ</th>
-                      <th className="py-2 px-2.5 text-right whitespace-nowrap">จำนวนชิ้น (หน้านี้ / สะสม)</th>
-                      <th className="py-2 px-2.5 text-right whitespace-nowrap">ยอดยกมา</th>
-                      <th className="py-2 px-2.5 text-right whitespace-nowrap">ยอดประจำหน้า</th>
-                      <th className="py-2 px-2.5 text-right whitespace-nowrap">ยอดสะสม / ยอดยกไป</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {pageSummaries.map((p) => (
-                      <tr key={`modal-summary-${p.pageIndex}`} className="hover:bg-slate-50">
-                        <td className="py-2 px-2.5 font-bold text-slate-900 whitespace-nowrap tabular-nums">
-                          แผ่นที่ {p.pageNumber} / {totalPages}
-                        </td>
-                        <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap font-mono tabular-nums">
-                          #{p.startItem} – #{p.endItem}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                          {p.itemCount} รายการ
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                          {p.pageQty.toLocaleString('th-TH')} / {p.carryOutQty.toLocaleString('th-TH')} ชิ้น
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                          {p.pageIndex === 0 ? '-' : `฿${p.carryIn.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
-                          ฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono font-black tabular-nums text-slate-950 whitespace-nowrap">
-                          ฿{p.carryOut.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Itemized Per-Page Order List inside Pre-Print Modal */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
-                <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 bg-slate-100/80 border-b border-slate-200">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs sm:text-sm font-bold text-slate-900">
-                      รายละเอียดสินค้าแยกตาม{paperMode === 'a4' ? 'หน้า A4' : 'แผ่น'} (รวมรายการยกไปหน้าถัดไป)
-                    </span>
-                    {totalPages > 1 && (
-                      <span className="text-[11px] sm:text-xs font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
-                        ยกไปหน้าถัดไป {totalPages - 1} หน้า
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={toggleAllSummaryPages}
-                    className="text-xs font-bold text-slate-700 hover:text-slate-950 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors"
-                  >
-                    {expandedSummaryPages.length === totalPages ? 'ย่อรายการทั้งหมด' : 'กางดูทุกรายการทุกหน้า'}
-                  </button>
-                </div>
-
-                <div className="divide-y divide-slate-200">
-                  {pageSummaries.map((p) => {
-                    const isExpanded = expandedSummaryPages.includes(p.pageIndex);
-                    const unitLabel = paperMode === 'a4' ? 'หน้า' : 'แผ่น';
-                    return (
-                      <div key={`modal-page-items-${p.pageIndex}`} className="bg-white">
-                        <button
-                          type="button"
-                          onClick={() => toggleSummaryPage(p.pageIndex)}
-                          className="w-full px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-left hover:bg-slate-50 transition-colors cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs sm:text-sm font-bold text-slate-950 tabular-nums">
-                              {unitLabel}ที่ {p.pageNumber} / {totalPages}
-                            </span>
-                            <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">
-                              (#{p.startItem}–#{p.endItem} · {p.itemCount} รายการ · {p.pageQty.toLocaleString('th-TH')} ชิ้น)
-                            </span>
-                            {p.pageIndex > 0 && (
-                              <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                                ยกออเดอร์มาจาก{unitLabel}ที่ {p.pageIndex}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2.5 ml-auto">
-                            <span className="text-xs sm:text-sm font-mono font-bold text-slate-900 tabular-nums">
-                              ฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </span>
-                            {isExpanded ? (
-                              <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-                            ) : (
-                              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                            )}
-                          </div>
-                        </button>
-
-                        {isExpanded && (
-                          <div className="border-t border-slate-100 bg-slate-50/40 px-3 py-2">
-                            {p.pageIndex > 0 && (
-                              <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-amber-50/80 border border-amber-200/80 text-xs text-amber-950 flex items-center justify-between gap-2 flex-wrap">
-                                <span className="font-bold">
-                                  ยอดยกมาจาก{unitLabel}ก่อน: {p.startItem - 1} รายการ · {p.carryInQty.toLocaleString('th-TH')} ชิ้น
-                                </span>
-                                <span className="font-mono font-bold tabular-nums">
-                                  ฿{p.carryIn.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                </span>
-                              </div>
-                            )}
-                            <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white max-h-64 overflow-y-auto">
-                              <table className="w-full text-left border-collapse text-xs">
-                                <thead className="sticky top-0 bg-slate-50 z-10">
-                                  <tr className="border-b border-slate-200 text-slate-600 font-bold">
-                                    <th className="py-1.5 px-2 w-12 text-center">ลำดับ</th>
-                                    <th className="py-1.5 px-2">รายการสินค้า</th>
-                                    <th className="py-1.5 px-2 text-right whitespace-nowrap">จำนวน</th>
-                                    <th className="py-1.5 px-2 text-right whitespace-nowrap">ราคา/หน่วย</th>
-                                    <th className="py-1.5 px-2 text-right whitespace-nowrap">รวมเงิน</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                  {p.pageItems.map((item, itemIdx) => (
-                                    <tr key={`modal-pg-${p.pageIndex}-item-${item.product.id}-${itemIdx}`} className="hover:bg-slate-50/70">
-                                      <td className="py-1.5 px-2 text-center font-mono tabular-nums text-slate-500">
-                                        {p.startItem + itemIdx}
-                                      </td>
-                                      <td className="py-1.5 px-2 font-medium text-slate-900">
-                                        {item.product.name}
-                                      </td>
-                                      <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                                        {item.quantity.toLocaleString('th-TH')}
-                                      </td>
-                                      <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                                        ฿{item.product.price.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                      </td>
-                                      <td className="py-1.5 px-2 text-right font-mono font-bold tabular-nums text-slate-950 whitespace-nowrap">
-                                        ฿{(item.product.price * item.quantity).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                            <div className="mt-2 flex items-center justify-between gap-2 flex-wrap text-xs font-bold text-slate-700 px-1">
-                              <span>
-                                รวมเฉพาะ{unitLabel}ที่ {p.pageNumber}: {p.itemCount} รายการ · {p.pageQty.toLocaleString('th-TH')} ชิ้น
-                              </span>
-                              <div className="flex items-center gap-3 font-mono tabular-nums">
-                                <span>
-                                  ยอด{unitLabel}นี้: <strong className="text-slate-950">฿{p.pageTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                                </span>
-                                {totalPages > 1 && (
-                                  <span>
-                                    ยอดสะสม ({p.endItem} รายการ · {p.carryOutQty.toLocaleString('th-TH')} ชิ้น):{' '}
-                                    <strong className="text-emerald-700">฿{p.carryOut.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between flex-wrap gap-3 pt-1 border-t border-slate-100 text-xs sm:text-sm">
-                <div className="flex flex-col gap-0.5 text-slate-700">
-                  <span>
-                    รวมเงินสินค้า: <strong className="font-mono tabular-nums text-slate-900">฿{total.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                    {effectiveDiscount > 0 && (
-                      <>
-                        <span className="mx-2 text-slate-300">|</span>
-                        ส่วนลด: <strong className="font-mono tabular-nums text-red-600">-฿{effectiveDiscount.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                      </>
-                    )}
-                  </span>
-                  <span className="text-slate-600">
-                    ตัวอักษร: <strong className="text-slate-900">({thaiBaht(netTotal)})</strong>
-                  </span>
-                </div>
-                <div className="text-right">
-                  <div className="text-xs text-slate-500 font-bold">ยอดสุทธิรวมทั้งหมด</div>
-                  <div className="text-lg sm:text-xl font-black font-mono tabular-nums text-slate-950">
-                    ฿{netTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Print Page Scope Selector + Action Buttons inside Pre-Print Modal */}
-              <div className="flex items-center justify-between gap-3 flex-wrap pt-2 border-t border-slate-100">
-                {totalPages > 1 ? (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs sm:text-sm font-bold text-slate-700">จำนวนหน้าที่จะพิมพ์:</span>
-                    <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs sm:text-sm font-bold flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPrintPageScope('all');
-                          setSelectedPreviewPage('all');
-                        }}
-                        className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                          printPageScope === 'all'
-                            ? 'bg-slate-950 text-white shadow-xs'
-                            : 'text-slate-700 hover:bg-white'
-                        }`}
-                      >
-                        พิมพ์ครบทุก{paperMode === 'a4' ? 'หน้า' : 'แผ่น'} ({totalPages})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPrintPageScope('selected');
-                          if (selectedPreviewPage === 'all') {
-                            setSelectedPreviewPage(0);
-                          }
-                        }}
-                        className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                          printPageScope === 'selected'
-                            ? 'bg-emerald-600 text-white shadow-xs'
-                            : 'text-slate-700 hover:bg-white'
-                        }`}
-                      >
-                        พิมพ์เฉพาะ{paperMode === 'a4' ? 'หน้า' : 'แผ่น'}ที่เลือก
-                        {printPageScope === 'selected' && typeof selectedPreviewPage === 'number'
-                          ? ` (${selectedPreviewPage + 1})`
-                          : ''}
-                      </button>
-                    </div>
-                    {printPageScope === 'selected' && (
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {pageSummaries.map((p) => (
-                          <button
-                            key={`scope-page-btn-${p.pageIndex}`}
-                            type="button"
-                            onClick={() => setSelectedPreviewPage(p.pageIndex)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
-                              selectedPreviewPage === p.pageIndex
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            {paperMode === 'a4' ? `หน้า ${p.pageNumber}` : `แผ่น ${p.pageNumber}`}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="text-xs sm:text-sm font-bold text-slate-600">
-                    จำนวนที่จะพิมพ์: 1 {paperMode === 'a4' ? 'หน้า A4' : 'แผ่นต่อเนื่อง'}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2.5 flex-wrap ml-auto">
-                  <button
-                    type="button"
-                    onClick={() => setShowFullPreviewModal(false)}
-                    disabled={isSavingSale || isPrinted}
-                    className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold cursor-pointer transition-colors disabled:opacity-40"
-                  >
-                    กลับไปแก้ไขข้อมูล
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => executeConfirmedPrint(paperMode)}
-                    disabled={items.length === 0 || isSavingSale || isPrinted}
-                    className={`px-5 py-2.5 rounded-xl text-white text-sm sm:text-base font-bold shadow-sm flex items-center gap-2 cursor-pointer transition-all disabled:opacity-50 ${
-                      paperMode === 'a4'
-                        ? 'bg-emerald-600 hover:bg-emerald-700'
-                        : 'bg-slate-950 hover:bg-slate-800'
-                    }`}
-                  >
-                    {isSavingSale || isPrinted ? (
-                      <>
-                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                        <span>{isSavingSale ? 'กำลังบันทึกข้อมูลบิล...' : 'กำลังเปิดหน้าพิมพ์...'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Printer className="w-4 h-4 shrink-0" />
-                        <span>
-                          {(() => {
-                            const unit = paperMode === 'a4' ? 'หน้า' : 'แผ่น';
-                            const paperLabel = paperMode === 'a4' ? 'A4' : 'ต่อเนื่อง';
-                            const scopeLabel =
-                              totalPages > 1 && printPageScope === 'selected' && typeof selectedPreviewPage === 'number'
-                                ? `เฉพาะ${unit}ที่ ${selectedPreviewPage + 1}`
-                                : `ครบ ${totalPages} ${unit}`;
-                            return effectiveInvoiceId
-                              ? `ยืนยันสั่งพิมพ์ซ้ำ${scopeLabel} (${paperLabel})`
-                              : `ยืนยันบันทึกและสั่งพิมพ์${scopeLabel} (${paperLabel})`;
-                          })()}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                </div>
               </div>
             </div>
 

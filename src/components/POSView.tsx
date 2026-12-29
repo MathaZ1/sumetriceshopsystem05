@@ -16,6 +16,8 @@ interface POSViewProps {
   discount: number;
   setDiscount: React.Dispatch<React.SetStateAction<number>>;
   onExportToReceipt?: (items: CartItem[], discount: number) => void;
+  products?: Product[];
+  productsLoading?: boolean;
   customers?: Customer[];
   selectedCustId?: string;
   onSelectCustomer?: (id: string) => void;
@@ -39,6 +41,8 @@ export default function POSView({
   discount,
   setDiscount,
   onExportToReceipt,
+  products: propProducts,
+  productsLoading: propProductsLoading,
   customers: propCustomers,
   selectedCustId: propSelectedCustId,
   onSelectCustomer: propOnSelectCustomer,
@@ -51,10 +55,12 @@ export default function POSView({
   customerTaxId: propCustomerTaxId,
   setCustomerTaxId: propSetCustomerTaxId,
 }: POSViewProps) {
-  const [products, setProducts] = useState<Product[]>([]);
+  const [localProducts, setLocalProducts] = useState<Product[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('ทั้งหมด');
   const [localSearchQuery, setLocalSearchQuery] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(true);
+  const [localLoading, setLocalLoading] = useState<boolean>(propProducts === undefined);
+  const products = propProducts !== undefined ? propProducts : localProducts;
+  const loading = propProducts !== undefined ? Boolean(propProductsLoading) : localLoading;
   const [checkoutLoading, setCheckoutLoading] = useState<boolean>(false);
   const [localCustomers, setLocalCustomers] = useState<Customer[]>([]);
   const [localSelectedCustId, setLocalSelectedCustId] = useState<string>('');
@@ -111,9 +117,9 @@ export default function POSView({
   const [alertTitle, setAlertTitle] = useState<string>('');
   const [alertMessage, setAlertMessage] = useState<string>('');
 
-  // Fallback load customer lists from Firestore if not provided from parent
+  // Fallback load customer lists from Firestore only if parent did not pass customers prop
   useEffect(() => {
-    if ((propCustomers && propCustomers.length > 0) || !auth.currentUser) return;
+    if (propCustomers !== undefined || !auth.currentUser) return;
     const customersCol = collection(db, 'customers');
     const unsubscribe = onSnapshot(customersCol, (snapshot) => {
       const list: Customer[] = [];
@@ -125,15 +131,16 @@ export default function POSView({
       handleFirestoreError(error, OperationType.GET, 'customers');
     });
     return () => unsubscribe();
-  }, [propCustomers]);
+  }, [propCustomers !== undefined]);
 
   // Categories listed in the design
   const categories = ['ทั้งหมด'];
 
-  // Listen to Firestore products
+  // Fallback listen to Firestore products only if parent did not pass products prop
   useEffect(() => {
+    if (propProducts !== undefined) return;
     if (!auth.currentUser) {
-      setLoading(false);
+      setLocalLoading(false);
       return;
     }
     const productsCol = collection(db, 'products');
@@ -142,15 +149,15 @@ export default function POSView({
       snapshot.forEach((docSnap) => {
         prods.push({ id: docSnap.id, ...docSnap.data() } as Product);
       });
-      setProducts(prods);
-      setLoading(false);
+      setLocalProducts(prods);
+      setLocalLoading(false);
     }, (error) => {
-      setLoading(false);
+      setLocalLoading(false);
       handleFirestoreError(error, OperationType.GET, 'products');
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [propProducts !== undefined]);
 
   // Filter products by category and search query (null-safe)
   const filteredProducts = products.filter((p) => {

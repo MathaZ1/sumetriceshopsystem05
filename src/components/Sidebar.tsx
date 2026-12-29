@@ -1,4 +1,4 @@
-import { ShoppingCart, Package, BarChart3, Plus, Receipt, Users } from 'lucide-react';
+import { ShoppingCart, Package, BarChart3, Plus, Receipt, Users, History } from 'lucide-react';
 
 interface SidebarProps {
   activeTab: string;
@@ -67,6 +67,18 @@ export default function Sidebar({ activeTab, setActiveTab, onResetPOS, role }: S
           >
             <Receipt className="w-5 h-5 shrink-0" />
             <span className="text-base">ออกใบเสร็จรับเงิน</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('history')}
+            className={`flex items-center gap-3.5 px-4 py-3.5 rounded-xl font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap ${
+              activeTab === 'history'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-100/80 hover:text-slate-950'
+            }`}
+          >
+            <History className="w-5 h-5 shrink-0" />
+            <span className="text-base">ประวัติการซื้อ</span>
           </button>
 
           {role === 'admin' && (
@@ -139,6 +151,16 @@ export default function Sidebar({ activeTab, setActiveTab, onResetPOS, role }: S
         >
           <Receipt className="w-5 h-5" />
           <span className="text-xs mt-0.5 whitespace-nowrap">ใบเสร็จ</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('history')}
+          className={`flex flex-col items-center justify-center flex-1 h-full py-1 cursor-pointer ${
+            activeTab === 'history' ? 'text-slate-950 font-bold' : 'text-slate-500 font-medium'
+          }`}
+        >
+          <History className="w-5 h-5" />
+          <span className="text-xs mt-0.5 whitespace-nowrap">ประวัติ</span>
         </button>
 
         {role === 'admin' && (

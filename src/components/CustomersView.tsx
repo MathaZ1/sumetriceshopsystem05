@@ -1,14 +1,30 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, onSnapshot, doc, setDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
-import { Customer } from '../types';
-import { Users, Plus, Search, Edit2, Trash2, Phone, MapPin, FileText, Check, X } from 'lucide-react';
+import { Customer, Sale } from '../types';
+import { Users, Plus, Search, Edit2, Trash2, Phone, MapPin, FileText, Check, X, History } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
+import { doesSaleMatchCustomer } from '../utils/customerMatch';
+import { roundSatang } from '../utils/calculations';
 
-export default function CustomersView() {
-  const [customers, setCustomers] = useState<Customer[]>([]);
+interface CustomersViewProps {
+  customers?: Customer[];
+  customersLoading?: boolean;
+  sales?: Sale[];
+  onViewHistory?: (customer: Customer) => void;
+}
+
+export default function CustomersView({
+  customers: propCustomers,
+  customersLoading: propCustomersLoading,
+  sales = [],
+  onViewHistory,
+}: CustomersViewProps) {
+  const [localCustomers, setLocalCustomers] = useState<Customer[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(true);
+  const [localLoading, setLocalLoading] = useState<boolean>(propCustomers === undefined);
+  const customers = propCustomers !== undefined ? propCustomers : localCustomers;
+  const loading = propCustomers !== undefined ? Boolean(propCustomersLoading) : localLoading;
 
   // Form states
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -30,10 +46,13 @@ export default function CustomersView() {
   const [alertTitle, setAlertTitle] = useState<string>('');
   const [alertMessage, setAlertMessage] = useState<string>('');
 
-  // Read customers from Firestore
+  // Fallback listener only when parent does not provide customers
   useEffect(() => {
+    if (propCustomers !== undefined) {
+      return;
+    }
     if (!auth.currentUser) {
-      setLoading(false);
+      setLocalLoading(false);
       return;
     }
     const customersCol = collection(db, 'customers');
@@ -44,15 +63,15 @@ export default function CustomersView() {
       snapshot.forEach((docSnap) => {
         list.push({ id: docSnap.id, ...docSnap.data() } as Customer);
       });
-      setCustomers(list);
-      setLoading(false);
+      setLocalCustomers(list);
+      setLocalLoading(false);
     }, (error) => {
-      setLoading(false);
+      setLocalLoading(false);
       handleFirestoreError(error, OperationType.GET, 'customers');
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [propCustomers !== undefined]);
 
   const handleOpenAdd = () => {
     setEditingCustomer(null);
@@ -124,17 +143,38 @@ export default function CustomersView() {
     }
   };
 
+  // Precompute bill counts and cumulative spend once per customers/sales update
+  const customerStatsMap = useMemo(() => {
+    const map = new Map<string, { count: number; totalSpent: number }>();
+    if (!onViewHistory) return map;
+    const completedSales = sales.filter((s) => s.status === 'สำเร็จ');
+    for (const c of customers) {
+      let count = 0;
+      let totalSpent = 0;
+      for (const s of completedSales) {
+        if (doesSaleMatchCustomer(s, c)) {
+          count += 1;
+          totalSpent = roundSatang(totalSpent + (Number(s.total) || 0));
+        }
+      }
+      map.set(c.id, { count, totalSpent });
+    }
+    return map;
+  }, [customers, sales, onViewHistory]);
+
   // Filter list (null-safe)
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredCustomers = customers.filter((c) => {
-    if (!normalizedQuery) return true;
-    return (
-      (c.name || '').toLowerCase().includes(normalizedQuery) ||
-      (c.phone || '').toLowerCase().includes(normalizedQuery) ||
-      (c.address || '').toLowerCase().includes(normalizedQuery) ||
-      (c.taxId || '').toLowerCase().includes(normalizedQuery)
-    );
-  });
+  const filteredCustomers = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+    if (!normalizedQuery) return customers;
+    return customers.filter((c) => {
+      return (
+        (c.name || '').toLowerCase().includes(normalizedQuery) ||
+        (c.phone || '').toLowerCase().includes(normalizedQuery) ||
+        (c.address || '').toLowerCase().includes(normalizedQuery) ||
+        (c.taxId || '').toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [customers, searchQuery]);
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 p-4 md:p-6 xl:p-8">
@@ -183,8 +223,10 @@ export default function CustomersView() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredCustomers.map((c) => (
-              <div key={c.id} className="bg-white border border-slate-100 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all duration-200 flex flex-col justify-between">
+            {filteredCustomers.map((c) => {
+              const stats = customerStatsMap.get(c.id) || { count: 0, totalSpent: 0 };
+              return (
+              <div key={c.id} className="bg-white border border-slate-100 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all duration-200 flex flex-col justify-between gap-4">
                 <div>
                   <div className="flex justify-between items-start gap-2 border-b border-slate-100 pb-3 mb-3">
                     <div>
@@ -230,8 +272,29 @@ export default function CustomersView() {
                     )}
                   </div>
                 </div>
+
+                {onViewHistory && (
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <div className="text-xs text-slate-600 font-semibold tabular-nums">
+                      <span>{stats.count.toLocaleString('th-TH')} บิล</span>
+                      <span className="mx-1.5 text-slate-300">·</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        ฿{stats.totalSpent.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onViewHistory(c)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-900 text-slate-800 hover:text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>ดูประวัติการซื้อ</span>
+                    </button>
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 

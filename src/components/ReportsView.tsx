@@ -8,9 +8,19 @@ import ConfirmModal from './ConfirmModal';
 import { downloadCsv } from '../utils/csv';
 import { getStockStatus, roundSatang } from '../utils/calculations';
 
-export default function ReportsView() {
-  const [sales, setSales] = useState<Sale[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+interface ReportsViewProps {
+  sales?: Sale[];
+  salesLoading?: boolean;
+}
+
+export default function ReportsView({
+  sales: propSales,
+  salesLoading: propSalesLoading,
+}: ReportsViewProps = {}) {
+  const [localSales, setLocalSales] = useState<Sale[]>([]);
+  const [localLoading, setLocalLoading] = useState<boolean>(propSales === undefined);
+  const sales = propSales !== undefined ? propSales : localSales;
+  const loading = propSales !== undefined ? Boolean(propSalesLoading) : localLoading;
   const [timeFilter, setTimeFilter] = useState<'today' | 'week' | 'month'>('week');
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     const d = new Date();
@@ -26,10 +36,11 @@ export default function ReportsView() {
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const [resetting, setResetting] = useState<boolean>(false);
 
-  // Read transactions from Firestore
+  // Fallback read transactions only when parent does not provide sales
   useEffect(() => {
+    if (propSales !== undefined) return;
     if (!auth.currentUser) {
-      setLoading(false);
+      setLocalLoading(false);
       return;
     }
     const salesCol = collection(db, 'sales');
@@ -40,15 +51,15 @@ export default function ReportsView() {
       snapshot.forEach((docSnap) => {
         transactionList.push({ id: docSnap.id, ...docSnap.data() } as Sale);
       });
-      setSales(transactionList);
-      setLoading(false);
+      setLocalSales(transactionList);
+      setLocalLoading(false);
     }, (error) => {
-      setLoading(false);
+      setLocalLoading(false);
       handleFirestoreError(error, OperationType.GET, 'sales');
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [propSales !== undefined]);
 
   // Filter out cancelled transactions for calculation totals
   const successfulSales = sales.filter((s) => s.status === 'สำเร็จ');
