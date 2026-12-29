@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Customer, Sale } from '../types';
-import { Search, History, Printer, ChevronDown, ChevronUp, User, Package, X } from 'lucide-react';
+import { Search, History, Printer, ChevronDown, ChevronUp, User, X } from 'lucide-react';
 import { roundSatang } from '../utils/calculations';
 import { doesSaleMatchCustomer, findMatchedCustomer, normalizeText, WALK_IN_LABEL } from '../utils/customerMatch';
 
@@ -26,17 +26,6 @@ const formatThaiDateTime = (iso?: string): string => {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  });
-};
-
-const formatThaiDateShort = (iso?: string): string => {
-  if (!iso) return '-';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('th-TH', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
   });
 };
 
@@ -81,58 +70,6 @@ export default function PurchaseHistoryView({
     });
   }, [sales, statusFilter, initialCustomerFilter, selectedCustomer, customers, searchQuery]);
 
-  const summary = useMemo(() => {
-    const completed = filteredSales.filter((s) => s.status === 'สำเร็จ');
-    let totalSpent = 0;
-    let totalUnits = 0;
-    let lastTimestamp = '';
-    const productStats = new Map<string, { name: string; qty: number; spend: number; billCount: number }>();
-
-    for (const sale of completed) {
-      totalSpent = roundSatang(totalSpent + (Number(sale.total) || 0));
-      if (!lastTimestamp) {
-        lastTimestamp = sale.timestamp || '';
-      }
-      const seenInBill = new Set<string>();
-      for (const item of sale.items || []) {
-        const qty = Number(item.quantity) || 0;
-        const subtotal = Number(item.subtotal) || roundSatang((Number(item.price) || 0) * qty);
-        totalUnits += qty;
-        const key = normalizeText(item.name) || item.productId || 'unknown';
-        const prev = productStats.get(key);
-        if (prev) {
-          prev.qty += qty;
-          prev.spend = roundSatang(prev.spend + subtotal);
-          if (!seenInBill.has(key)) {
-            prev.billCount += 1;
-            seenInBill.add(key);
-          }
-        } else {
-          productStats.set(key, {
-            name: item.name || 'ไม่ระบุชื่อสินค้า',
-            qty,
-            spend: subtotal,
-            billCount: 1,
-          });
-          seenInBill.add(key);
-        }
-      }
-    }
-
-    const topProducts = Array.from(productStats.values())
-      .sort((a, b) => (b.qty !== a.qty ? b.qty - a.qty : b.spend - a.spend))
-      .slice(0, 5);
-
-    return {
-      totalSpent,
-      completedCount: completed.length,
-      cancelledCount: filteredSales.length - completed.length,
-      totalUnits,
-      lastTimestamp,
-      topProducts,
-    };
-  }, [filteredSales]);
-
   const toggleExpanded = (saleId: string) => {
     setExpandedSaleIds((prev) =>
       prev.includes(saleId) ? prev.filter((id) => id !== saleId) : [...prev, saleId]
@@ -147,7 +84,7 @@ export default function PurchaseHistoryView({
           <div>
             <h2 className="text-2xl font-extrabold text-slate-900">ประวัติการซื้อ</h2>
             <p className="text-sm sm:text-base text-slate-600 mt-1 font-medium">
-              ตรวจสอบรายการซื้อขายย้อนหลัง สรุปยอดซื้อสะสมรายลูกค้า และกดพิมพ์ซ้ำบิลได้ทันที
+              ตรวจสอบรายการซื้อขายย้อนหลัง และกดพิมพ์ซ้ำบิลได้ทันที
             </p>
           </div>
           {initialCustomerFilter && (
@@ -234,76 +171,6 @@ export default function PurchaseHistoryView({
                   <p className="text-xs text-slate-500 mt-1 break-words">{selectedCustomer.address}</p>
                 )}
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* KPI Summary Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-            <div className="text-xs font-semibold text-slate-500">ยอดซื้อสะสม (สำเร็จ)</div>
-            <div className="text-xl sm:text-2xl font-black text-slate-950 font-mono tabular-nums mt-1">
-              ฿{formatCurrency(summary.totalSpent)}
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-            <div className="text-xs font-semibold text-slate-500">จำนวนบิลสำเร็จ</div>
-            <div className="text-xl sm:text-2xl font-black text-slate-950 font-mono tabular-nums mt-1">
-              {summary.completedCount.toLocaleString('th-TH')}
-              <span className="text-sm font-bold text-slate-500 ml-1">บิล</span>
-            </div>
-            {summary.cancelledCount > 0 && (
-              <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                ยกเลิก {summary.cancelledCount} บิล
-              </div>
-            )}
-          </div>
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-            <div className="text-xs font-semibold text-slate-500">จำนวนสินค้ารวม</div>
-            <div className="text-xl sm:text-2xl font-black text-slate-950 font-mono tabular-nums mt-1">
-              {summary.totalUnits.toLocaleString('th-TH')}
-              <span className="text-sm font-bold text-slate-500 ml-1">ชิ้น</span>
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-            <div className="text-xs font-semibold text-slate-500">ซื้อล่าสุด</div>
-            <div className="text-base sm:text-lg font-extrabold text-slate-900 mt-1.5 leading-snug">
-              {summary.lastTimestamp ? formatThaiDateShort(summary.lastTimestamp) : '-'}
-            </div>
-          </div>
-        </div>
-
-        {/* Top Bought Products */}
-        {summary.topProducts.length > 0 && (
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs">
-            <div className="flex items-center gap-2 mb-3">
-              <Package className="w-4 h-4 text-slate-700" />
-              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                {selectedCustomer ? `สินค้าที่ ${selectedCustomer.name} ซื้อบ่อย` : 'สินค้าที่ซื้อบ่อยสูงสุด'}
-              </h3>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {summary.topProducts.map((prod, idx) => (
-                <div
-                  key={`${prod.name}-${idx}`}
-                  className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-6 text-center font-mono font-bold text-slate-400 shrink-0 tabular-nums">
-                      {idx + 1}.
-                    </span>
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 truncate">{prod.name}</div>
-                      <div className="text-xs text-slate-500 tabular-nums">
-                        ซื้อ {prod.billCount} บิล · รวม {prod.qty.toLocaleString('th-TH')} ชิ้น
-                      </div>
-                    </div>
-                  </div>
-                  <div className="font-mono font-bold text-slate-950 tabular-nums shrink-0 whitespace-nowrap">
-                    ฿{formatCurrency(prod.spend)}
-                  </div>
-                </div>
-              ))}
             </div>
           </div>
         )}
